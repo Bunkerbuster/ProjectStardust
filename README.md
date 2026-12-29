@@ -22,6 +22,7 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
   4. Run K3s Update template
   5. Start the local Web UI on `http://127.0.0.1:8080`
 - **Web UI** (`internal/web/`):
+  - Loads the latest cached status snapshot immediately on open (`GET /api/status`), refreshed automatically in the background every 5 minutes (`internal/statuscache/`)
   - Node selection checkboxes (all, agents only, control-plane only, or individual nodes) validated server-side against `inventory.json`
   - Live-streaming health check table via SSE (`/api/check/stream`, including temperature, uptime, duration, and per-node last-checked timestamp; existing rows stay visible and update in place when refreshing)
   - One-click phased template execution targeted at the selected nodes with log output in the browser
@@ -42,6 +43,7 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
 │   ├── pool/            # Generic bounded worker pool + unit tests (see README inside)
 │   ├── runner/          # Sequential, concurrent & phased template runner + unit tests
 │   ├── sshclient/       # Centralized SSH connector behind interfaces (see README inside)
+│   ├── statuscache/     # Thread-safe snapshot cache and background poller + unit tests (see README inside)
 │   ├── templates/       # Compiled-in Go template registry (allowlist) + unit tests (see README inside)
 │   └── web/             # Local HTTP server, SSE streaming endpoint, embedded HTML UI + tests
 └── main.go              # CLI entrypoint
@@ -131,10 +133,12 @@ Tests for `checker` and `runner` use fake implementations of `sshclient.Connecto
 - [x] Centralized, reusable `sshclient` (behind interfaces for easy mocking)
 - [x] Bounded concurrency worker pool (`internal/pool`) wired into health checks (`checker.CheckAllNodes`) and phased template execution (`runner.ExecuteTemplatePhased`)
 - [x] Compiled-in Go template registry (`internal/templates`, allowlist pattern) and role sorting fix (`control-plane` / `agent`)
-- [x] Unit tests for `sshclient`, `pool`, `templates`, `checker`, `runner`, and `web` (`go test ./...`)
+- [x] Background health check polling and in-memory snapshot cache (`internal/statuscache`, `GET /api/status`)
+- [x] Unit tests for `sshclient`, `pool`, `templates`, `statuscache`, `checker`, `runner`, and `web` (`go test ./...`)
 - [x] Live streaming health check results (CLI progress + Web UI SSE `/api/check/stream`) with per-node duration (`DefaultMaxParallel = 5`)
 - [x] Node selection checkboxes in the Web UI (`GET /api/nodes` + server-side allowlist validation for checks and templates)
-- [ ] *Later:* quick/full 2-stage health checks, background polling, and node detail page
+- [ ] *Later:* translate remaining Dutch strings in `checker`, `runner`, `templates`, and `main` to English
+- [ ] *Later:* quick/full 2-stage health checks and node detail page
 - [ ] *Later:* dedicated K8s/Trino console via `P01`
 
 ## License

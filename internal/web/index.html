@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="nl">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>Project Stardust - K3s Cluster</title>
@@ -98,21 +98,21 @@
   <h1>Project Stardust — K3s Cluster Control</h1>
 
   <div class="card">
-    <h2 style="margin-top:0;">Node selectie</h2>
+    <h2 style="margin-top:0;">Node Selection</h2>
     <div class="buttons" style="margin-bottom:10px;">
-      <button class="mini" onclick="selectNodesBy('all')">Alle</button>
-      <button class="mini" onclick="selectNodesBy('agent')">Alleen agents</button>
+      <button class="mini" onclick="selectNodesBy('all')">All</button>
+      <button class="mini" onclick="selectNodesBy('agent')">Agents only</button>
       <button class="mini" onclick="selectNodesBy('control-plane')">Control-plane</button>
-      <button class="mini" onclick="selectNodesBy('none')">Geen</button>
+      <button class="mini" onclick="selectNodesBy('none')">None</button>
       <span id="selectionCount" style="color:#94a3b8; font-size:0.85rem;"></span>
     </div>
-    <div id="nodeCheckboxes" class="node-select-bar">Laden...</div>
+    <div id="nodeCheckboxes" class="node-select-bar">Loading...</div>
   </div>
 
   <div class="card">
     <div class="buttons">
-      <button id="checkBtn" onclick="runCheck()">Health Check uitvoeren</button>
-      <span id="statusMsg">Klaar</span>
+      <button id="checkBtn" onclick="runCheck()">Run Health Check</button>
+      <span id="statusMsg">Ready</span>
     </div>
 
     <table id="nodesTable" style="display:none;">
@@ -121,7 +121,7 @@
           <th>NODE</th>
           <th>HOST</th>
           <th>STATUS</th>
-          <th>OS VERSIE</th>
+          <th>OS VERSION</th>
           <th>UPDATES</th>
           <th>EEPROM</th>
           <th>K3S</th>
@@ -130,8 +130,8 @@
           <th>REBOOT</th>
           <th>TEMP</th>
           <th>UPTIME</th>
-          <th>DUUR</th>
-          <th>LAATST</th>
+          <th>DURATION</th>
+          <th>LAST CHECK</th>
         </tr>
       </thead>
       <tbody id="nodesBody"></tbody>
@@ -139,13 +139,13 @@
   </div>
 
   <div class="card">
-    <h2 style="margin-top:0;">Templates uitvoeren</h2>
-    <div id="tplButtons" class="buttons">Laden...</div>
+    <h2 style="margin-top:0;">Run Templates</h2>
+    <div id="tplButtons" class="buttons">Loading...</div>
   </div>
 
   <div class="card">
-    <h2 style="margin-top:0;">Uitvoer &amp; Log</h2>
-    <pre id="logOutput">Nog geen template uitgevoerd.</pre>
+    <h2 style="margin-top:0;">Output &amp; Log</h2>
+    <pre id="logOutput">No template has been executed yet.</pre>
   </div>
 
   <script>
@@ -158,7 +158,7 @@
       container.innerHTML = '';
 
       if (!knownNodes || knownNodes.length === 0) {
-        container.textContent = 'Geen nodes gevonden in inventory.json.';
+        container.textContent = 'No nodes found in inventory.json.';
         updateSelectionCount();
         return;
       }
@@ -210,7 +210,7 @@
 
     function updateSelectionCount() {
       const sel = getSelectedNodes().length;
-      document.getElementById('selectionCount').textContent = `${sel}/${knownNodes.length} geselecteerd`;
+      document.getElementById('selectionCount').textContent = `${sel}/${knownNodes.length} selected`;
     }
 
     async function loadTemplates() {
@@ -220,7 +220,7 @@
       container.innerHTML = '';
 
       if (!list || list.length === 0) {
-        container.textContent = 'Geen templates beschikbaar.';
+        container.textContent = 'No templates available.';
         return;
       }
 
@@ -287,8 +287,8 @@
         <td class="${eepClass}">${n.EEPROMStatus}</td>
         <td>${n.K3sVersion}</td>
         <td>${n.DiskUsage}</td>
-        <td class="${cgClass}">${n.CgroupOK ? 'OK' : 'ONTBREEKT!'}</td>
-        <td class="${rebClass}">${n.RebootPending ? 'JA!' : 'Nee'}</td>
+        <td class="${cgClass}">${n.CgroupOK ? 'OK' : 'MISSING!'}</td>
+        <td class="${rebClass}">${n.RebootPending ? 'YES!' : 'No'}</td>
         <td class="${tempClass}">${n.Temp}</td>
         <td>${n.Uptime}</td>
         <td>${dur}</td>
@@ -303,11 +303,41 @@
       });
     }
 
+    async function loadCachedStatus() {
+      try {
+        const res = await fetch('/api/status');
+        if (!res.ok) return;
+        const snap = await res.json();
+        if (!snap.statuses || snap.statuses.length === 0) return;
+
+        const tbody = document.getElementById('nodesBody');
+        snap.statuses.forEach(st => {
+          let tr = nodeRows.get(st.Name);
+          if (!tr) {
+            tr = document.createElement('tr');
+            nodeRows.set(st.Name, tr);
+            tbody.appendChild(tr);
+          }
+          renderNodeRow(tr, st);
+        });
+
+        document.getElementById('nodesTable').style.display = 'table';
+        const status = document.getElementById('statusMsg');
+        if (snap.last_poll_at) {
+          status.textContent = `Cached snapshot (${snap.statuses.length} nodes, last poll: ${formatCheckedAt(snap.last_poll_at)})`;
+        } else {
+          status.textContent = `Cached snapshot (${snap.statuses.length} nodes)`;
+        }
+      } catch (_) {
+        // Ignore initial cache load errors; users can still run a manual check.
+      }
+    }
+
     function runCheck() {
       const selected = getSelectedNodes();
       const status = document.getElementById('statusMsg');
       if (selected.length === 0) {
-        status.textContent = 'Selecteer minimaal 1 node.';
+        status.textContent = 'Select at least 1 node.';
         return;
       }
 
@@ -316,7 +346,7 @@
       const tbody = document.getElementById('nodesBody');
 
       btn.disabled = true;
-      status.textContent = 'Verbinding starten...';
+      status.textContent = 'Starting stream...';
 
       let total = 0;
       let done = 0;
@@ -336,7 +366,7 @@
           const existing = nodeRows.get(n.name);
           if (existing) {
             existing.classList.add('refreshing');
-            existing.title = 'Bezig met vernieuwen...';
+            existing.title = 'Refreshing...';
             return;
           }
 
@@ -344,15 +374,15 @@
           tr.innerHTML = `
             <td><strong>${n.name}</strong></td>
             <td>${n.host}</td>
-            <td style="color:#94a3b8;">Controleren...</td>
-            <td colspan="11" style="color:#64748b;">Wacht op resultaat</td>
+            <td style="color:#94a3b8;">Checking...</td>
+            <td colspan="11" style="color:#64748b;">Waiting for result</td>
           `;
           nodeRows.set(n.name, tr);
           tbody.appendChild(tr);
         });
 
         table.style.display = 'table';
-        status.textContent = `Controleren: 0/${total} klaar (max ${maxParallel} tegelijk)...`;
+        status.textContent = `Checking: 0/${total} done (max ${maxParallel} parallel)...`;
       });
 
       source.addEventListener('node', (e) => {
@@ -362,7 +392,7 @@
         if (tr) {
           renderNodeRow(tr, payload.status);
         }
-        status.textContent = `Controleren: ${done}/${total} klaar (max ${maxParallel} tegelijk)...`;
+        status.textContent = `Checking: ${done}/${total} done (max ${maxParallel} parallel)...`;
       });
 
       source.addEventListener('done', (e) => {
@@ -370,14 +400,14 @@
         clearRefreshingState();
         source.close();
         btn.disabled = false;
-        status.textContent = `Laatst gecontroleerd: ${new Date().toLocaleTimeString('nl-NL')} (${done}/${total} in ${formatDuration(info.total_ms)})`;
+        status.textContent = `Last checked: ${new Date().toLocaleTimeString('nl-NL')} (${done}/${total} in ${formatDuration(info.total_ms)})`;
       });
 
       source.onerror = () => {
         clearRefreshingState();
         source.close();
         btn.disabled = false;
-        status.textContent = 'Fout bij streamen van status (verbinding verbroken).';
+        status.textContent = 'Error streaming status (connection interrupted).';
       };
     }
 
@@ -385,17 +415,17 @@
       const selected = getSelectedNodes();
       const status = document.getElementById('statusMsg');
       if (selected.length === 0) {
-        status.textContent = 'Selecteer minimaal 1 node.';
+        status.textContent = 'Select at least 1 node.';
         return;
       }
 
-      if (!confirm(`Weet je zeker dat je "${name}" wilt uitvoeren op ${selected.length} node(s): ${selected.join(', ')}?`)) return;
+      if (!confirm(`Are you sure you want to run "${name}" on ${selected.length} node(s): ${selected.join(', ')}?`)) return;
 
       const logEl = document.getElementById('logOutput');
       document.querySelectorAll('button').forEach(b => b.disabled = true);
 
-      status.textContent = `Bezig met uitvoeren van "${name}" (${selected.length} nodes)...`;
-      logEl.textContent = `Template "${name}" gestart op: ${selected.join(', ')}...`;
+      status.textContent = `Running "${name}" (${selected.length} nodes)...`;
+      logEl.textContent = `Template "${name}" started on: ${selected.join(', ')}...`;
 
       try {
         const res = await fetch('/api/run', {
@@ -405,16 +435,16 @@
         });
         if (!res.ok) {
           const msg = await res.text();
-          logEl.textContent = 'Fout: ' + msg;
-          status.textContent = 'Fout opgetreden.';
+          logEl.textContent = 'Error: ' + msg;
+          status.textContent = 'Error occurred.';
           return;
         }
         const data = await res.json();
         logEl.textContent = data.output;
-        status.textContent = `"${name}" afgerond.`;
+        status.textContent = `"${name}" completed.`;
       } catch (err) {
-        logEl.textContent = 'Fout tijdens uitvoeren: ' + err;
-        status.textContent = 'Fout opgetreden.';
+        logEl.textContent = 'Error during execution: ' + err;
+        status.textContent = 'Error occurred.';
       } finally {
         document.querySelectorAll('button').forEach(b => b.disabled = false);
       }
@@ -422,6 +452,7 @@
 
     loadNodes();
     loadTemplates();
+    loadCachedStatus();
   </script>
 </body>
 </html>

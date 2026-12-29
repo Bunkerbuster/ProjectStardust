@@ -16,6 +16,7 @@ import (
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/runner"
 	"ProjectStardust/internal/sshclient"
+	"ProjectStardust/internal/statuscache"
 	"ProjectStardust/internal/templates"
 	"ProjectStardust/internal/web"
 )
@@ -66,9 +67,11 @@ func main() {
 		runTemplate(templates.IDK3sUpdate, inventory, settings, sshConn)
 	case "5":
 		srv := &web.Server{
-			Settings:  settings,
-			Inventory: inventory,
-			SSH:       sshConn,
+			Settings:     settings,
+			Inventory:    inventory,
+			SSH:          sshConn,
+			Cache:        statuscache.New(),
+			PollInterval: statuscache.DefaultPollInterval,
 		}
 		log.Fatal(srv.Start("127.0.0.1:8080"))
 

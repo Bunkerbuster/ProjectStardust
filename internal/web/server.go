@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/runner"
 	"ProjectStardust/internal/sshclient"
+	"ProjectStardust/internal/statuscache"
 	"ProjectStardust/internal/templates"
 )
 
@@ -26,9 +28,11 @@ var indexHTML []byte
 // Server exposes the local HTTP dashboard and JSON API for health checks and
 // template execution. It delegates all SSH operations to the injected Connector.
 type Server struct {
-	Settings  *models.Settings    // Loaded SSH port and connection settings.
-	Inventory *models.Inventory   // Cluster nodes to inspect or update.
-	SSH       sshclient.Connector // Shared SSH connector (real client or test mock).
+	Settings     *models.Settings    // Loaded SSH port and connection settings.
+	Inventory    *models.Inventory   // Cluster nodes to inspect or update.
+	SSH          sshclient.Connector // Shared SSH connector (real client or test mock).
+	Cache        *statuscache.Cache  // Optional in-memory snapshot cache shared with background polling.
+	PollInterval time.Duration       // Background poll interval; 0 disables automatic polling.
 }
 
 // templateInfo is the JSON DTO returned by GET /api/templates for the UI buttons.
@@ -77,7 +81,7 @@ func selectNodes(inventory []models.Node, names []string) ([]models.Node, error)
 			continue
 		}
 		if !known[name] {
-			return nil, fmt.Errorf("onbekende node: %s", name)
+			return nil, fmt.Errorf("unknown node: %s", name)
 		}
 		requested[name] = true
 	}
@@ -119,11 +123,20 @@ func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/api/nodes", s.handleNodes)
+	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/check", s.handleCheck)
 	mux.HandleFunc("/api/check/stream", s.handleCheckStream)
 	mux.HandleFunc("/api/templates", s.handleTemplates)
 	mux.HandleFunc("/api/run", s.handleRun)
 	return mux
+}
+
+// handleStatus returns the latest cached Snapshot immediately without making any
+// SSH calls. Nodes that have never been checked are omitted.
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	snap := s.Cache.Snapshot(s.Inventory.Nodes)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(snap)
 }
 
 // handleNodes returns all nodes from Inventory as a JSON array of nodeInfo so
@@ -141,11 +154,37 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(list)
 }
 
-// Start registers all HTTP routes and listens on addr until the process exits
-// or the server returns an error.
+// Start registers all HTTP routes, launches optional background polling when both
+// Cache and PollInterval are configured, and listens on addr until the server stops.
 func (s *Server) Start(addr string) error {
-	fmt.Printf("\nWeb UI gestart op http://%s\n", addr)
-	fmt.Println("Druk op Ctrl+C in de terminal om te stoppen.")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if s.Cache != nil && s.PollInterval > 0 {
+		poller := statuscache.NewPoller(s.PollInterval, func(pollCtx context.Context) {
+			checker.CheckAllNodesStream(
+				pollCtx,
+				s.Inventory.Nodes,
+				s.Settings.SSH.Port,
+				s.SSH,
+				checker.DefaultMaxParallel,
+				func(_ int, st models.NodeStatus) {
+					s.Cache.Update(st)
+				},
+			)
+			if pollCtx.Err() == nil {
+				s.Cache.SetLastPollAt(time.Now())
+			}
+		})
+		go func() {
+			poller.RunOnce(ctx)
+			poller.Start(ctx)
+		}()
+		fmt.Printf("Background health polling enabled (every %s).\n", s.PollInterval)
+	}
+
+	fmt.Printf("\nWeb UI started at http://%s\n", addr)
+	fmt.Println("Press Ctrl+C in the terminal to stop.")
 	return http.ListenAndServe(addr, s.routes())
 }
 
@@ -156,8 +195,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCheck runs checker.CheckAllNodes concurrently for the selected nodes
-// (optional ?nodes=P01,P04; defaults to all nodes) and returns JSON NodeStatus rows.
-// Returns HTTP 400 if any requested node name is not in Inventory.
+// (optional ?nodes=P01,P04; defaults to all nodes), updates Cache for each node,
+// and returns JSON NodeStatus rows. Returns HTTP 400 if any requested node name
+// is not in Inventory.
 func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	nodes, err := selectNodes(s.Inventory.Nodes, parseNodesQuery(r.URL.Query().Get("nodes")))
 	if err != nil {
@@ -165,6 +205,9 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := checker.CheckAllNodes(r.Context(), nodes, s.Settings.SSH.Port, s.SSH, checker.DefaultMaxParallel)
+	for _, st := range results {
+		s.Cache.Update(st)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(results)
 }
@@ -196,7 +239,7 @@ func (s *Server) handleCheckStream(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "Streaming wordt niet ondersteund", http.StatusInternalServerError)
+		http.Error(w, "Streaming is not supported", http.StatusInternalServerError)
 		return
 	}
 
@@ -227,6 +270,7 @@ func (s *Server) handleCheckStream(w http.ResponseWriter, r *http.Request) {
 		s.SSH,
 		checker.DefaultMaxParallel,
 		func(index int, st models.NodeStatus) {
+			s.Cache.Update(st)
 			writeSSE(w, flusher, "node", map[string]any{
 				"index":  index,
 				"status": st,
@@ -265,7 +309,7 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 // to stdout + log file + response buffer, and returns JSON {"output":"..."}.
 func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "Alleen POST toegestaan", http.StatusMethodNotAllowed)
+		http.Error(w, "Only POST is allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -274,13 +318,13 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		Nodes []string `json:"nodes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Ongeldig verzoek", http.StatusBadRequest)
+		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
 
 	tpl, ok := templates.Get(req.ID)
 	if !ok {
-		http.Error(w, "Onbekend template ID", http.StatusBadRequest)
+		http.Error(w, "Unknown template ID", http.StatusBadRequest)
 		return
 	}
 
@@ -290,11 +334,11 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log naar bestand, console én een buffer voor de browser
+	// Log to file, stdout, and a response buffer for the browser
 	prefix := strings.ReplaceAll(strings.ToLower(tpl.Name), " ", "_")
 	_, logFile, err := logger.Init("logs", prefix)
 	if err != nil {
-		http.Error(w, "Kan logbestand niet aanmaken: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to create log file: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer logFile.Close()

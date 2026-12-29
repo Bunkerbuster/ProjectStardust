@@ -11,6 +11,7 @@ import (
 
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/sshclient"
+	"ProjectStardust/internal/statuscache"
 	"ProjectStardust/internal/templates"
 )
 
@@ -236,5 +237,67 @@ func TestHandleRunAllowlistValidation(t *testing.T) {
 	}
 	if len(conn.visited) != 1 || conn.visited[0] != "192.168.1.11:22" {
 		t.Errorf("visited = %v, want [192.168.1.11:22]", conn.visited)
+	}
+}
+
+// TestHandleStatusAndCacheUpdates verifies that GET /api/status serves cached
+// snapshots without calling SSH, and that manual /api/check/stream runs update
+// the cache for subsequent /api/status reads.
+// Expected: initially empty snapshot; after streaming check of P02, /api/status
+// returns P02 with no additional SSH dials.
+func TestHandleStatusAndCacheUpdates(t *testing.T) {
+	settings := &models.Settings{}
+	settings.SSH.Port = 22
+	conn := &fakeConnector{}
+	cache := statuscache.New()
+
+	srv := &Server{
+		Settings: settings,
+		Inventory: &models.Inventory{
+			Nodes: []models.Node{
+				{Name: "P01", Host: "192.168.1.10"},
+				{Name: "P02", Host: "192.168.1.11"},
+			},
+		},
+		SSH:   conn,
+		Cache: cache,
+	}
+
+	// Initially empty snapshot (no SSH dials).
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var snap statuscache.Snapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if len(snap.Statuses) != 0 || len(conn.visited) != 0 {
+		t.Fatalf("expected empty snapshot and 0 SSH dials, got %d statuses and %d dials", len(snap.Statuses), len(conn.visited))
+	}
+
+	// Stream check for P02 updates the cache.
+	checkReq := httptest.NewRequest(http.MethodGet, "/api/check/stream?nodes=P02", nil)
+	checkRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(checkRec, checkReq)
+	if checkRec.Code != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200", checkRec.Code)
+	}
+	dialsAfterCheck := len(conn.visited)
+
+	// Subsequent /api/status returns P02 without any new SSH dials.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rec2 := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec2, req2)
+	if err := json.Unmarshal(rec2.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("unmarshal snapshot 2: %v", err)
+	}
+	if len(snap.Statuses) != 1 || snap.Statuses[0].Name != "P02" {
+		t.Errorf("expected cached P02, got %+v", snap.Statuses)
+	}
+	if len(conn.visited) != dialsAfterCheck {
+		t.Errorf("GET /api/status triggered SSH dial(s): got %d, want %d", len(conn.visited), dialsAfterCheck)
 	}
 }
