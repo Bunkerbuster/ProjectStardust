@@ -7,17 +7,19 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
-
-	"golang.org/x/crypto/ssh"
+	"time"
 
 	"ProjectStardust/internal/checker"
 	"ProjectStardust/internal/loader"
 	"ProjectStardust/internal/logger"
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/runner"
+	"ProjectStardust/internal/sshclient"
 	"ProjectStardust/internal/web"
 )
 
+// main loads configuration and inventory, initializes the shared SSH connector,
+// and dispatches the selected CLI menu action (health check, template run, or Web UI).
 func main() {
 	settings, err := loader.LoadSettings("config/settings.cfg")
 	if err != nil {
@@ -28,11 +30,15 @@ func main() {
 		log.Fatalf("Fout bij laden inventory.json: %v", err)
 	}
 
-	sshCfg, err := checker.CreateSSHConfig(settings)
-
+	sshCfg, err := sshclient.NewClientConfig(sshclient.Config{
+		User:    settings.SSH.User,
+		KeyPath: settings.SSH.KeyPath,
+		Timeout: time.Duration(settings.SSH.TimeoutSeconds) * time.Second,
+	})
 	if err != nil {
 		log.Fatalf("Fout bij laden SSH key: %v", err)
 	}
+	sshConn := sshclient.NewClient(sshCfg)
 
 	fmt.Println("\n=== Project Stardust - K3s Cluster Tool ===")
 	fmt.Println("1. Health check (alle nodes controleren)")
@@ -49,18 +55,18 @@ func main() {
 
 	switch choice {
 	case "1":
-		runHealthCheck(inventory, settings, sshCfg)
+		runHealthCheck(inventory, settings, sshConn)
 	case "2":
-		runTemplate("templates/os_update.json", inventory, settings, sshCfg)
+		runTemplate("templates/os_update.json", inventory, settings, sshConn)
 	case "3":
-		runTemplate("templates/eeprom_update.json", inventory, settings, sshCfg)
+		runTemplate("templates/eeprom_update.json", inventory, settings, sshConn)
 	case "4":
-		runTemplate("templates/k3s_update.json", inventory, settings, sshCfg)
+		runTemplate("templates/k3s_update.json", inventory, settings, sshConn)
 	case "5":
 		srv := &web.Server{
 			Settings:  settings,
 			Inventory: inventory,
-			SSHCfg:    sshCfg,
+			SSH:       sshConn,
 		}
 		log.Fatal(srv.Start("127.0.0.1:8080"))
 
@@ -71,7 +77,9 @@ func main() {
 	}
 }
 
-func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshCfg *ssh.ClientConfig) {
+// runHealthCheck checks every node in inventory via sshConn and prints the
+// collected status rows as an aligned terminal table.
+func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
 	fmt.Println("\nCluster controleren...")
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
@@ -79,7 +87,7 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------")
 
 	for _, node := range inventory.Nodes {
-		st := checker.CheckNode(node, settings.SSH.Port, sshCfg)
+		st := checker.CheckNode(node, settings.SSH.Port, sshConn)
 		if !st.Online {
 			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\n", st.Name, st.Host, st.ErrorMsg)
 			continue
@@ -99,7 +107,9 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 	w.Flush()
 }
 
-func runTemplate(path string, inventory *models.Inventory, settings *models.Settings, sshCfg *ssh.ClientConfig) {
+// runTemplate loads the JSON template at path, initializes a timestamped log
+// file in logs/, and executes the template across all nodes using sshConn.
+func runTemplate(path string, inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
 	tpl, err := loader.LoadTemplate(path)
 	if err != nil {
 		log.Fatalf("Fout bij laden template %s: %v", path, err)
@@ -111,5 +121,5 @@ func runTemplate(path string, inventory *models.Inventory, settings *models.Sett
 	}
 	defer logFile.Close()
 
-	runner.ExecuteTemplate(tpl, inventory.Nodes, settings.SSH.Port, sshCfg, appLog)
+	runner.ExecuteTemplate(tpl, inventory.Nodes, settings.SSH.Port, sshConn, appLog)
 }

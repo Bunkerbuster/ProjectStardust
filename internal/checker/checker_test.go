@@ -1,0 +1,203 @@
+package checker
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"ProjectStardust/internal/models"
+	"ProjectStardust/internal/sshclient"
+)
+
+// fakeConnector is a test double for sshclient.Connector that records the last
+// dialed address and returns either connectErr or the configured fakeSession.
+type fakeConnector struct {
+	connectErr error        // Error returned by Connect when non-nil.
+	session    *fakeSession // Session returned when connectErr is nil.
+	lastAddr   string       // Last "host:port" passed to Connect.
+}
+
+// Connect implements sshclient.Connector using fakeConnector's canned response.
+func (f *fakeConnector) Connect(addr string) (sshclient.Session, error) {
+	f.lastAddr = addr
+	if f.connectErr != nil {
+		return nil, f.connectErr
+	}
+	return f.session, nil
+}
+
+// fakeSession is a test double for sshclient.Session that matches commands by
+// substring against responses and records whether Close was called.
+type fakeSession struct {
+	responses map[string]fakeResult // Map of command substring -> canned output/error.
+	closed    bool                  // Set to true when Close is called.
+}
+
+// fakeResult pairs a simulated command output with an optional error.
+type fakeResult struct {
+	out string
+	err error
+}
+
+// Run returns the first canned result whose key is contained in cmd.
+func (s *fakeSession) Run(cmd string) (string, error) {
+	for key, res := range s.responses {
+		if strings.Contains(cmd, key) {
+			return res.out, res.err
+		}
+	}
+	return "", nil
+}
+
+// Close marks the fake session as closed.
+func (s *fakeSession) Close() error {
+	s.closed = true
+	return nil
+}
+
+// TestCheckNodeOffline verifies behavior when the SSH connection fails.
+// Input: node P01 on port 2222 with a connector returning "connection refused".
+// Expected: dials "192.168.1.10:2222", sets Online=false, and stores ErrorMsg.
+func TestCheckNodeOffline(t *testing.T) {
+	conn := &fakeConnector{connectErr: errors.New("connection refused")}
+	node := models.Node{Name: "P01", Host: "192.168.1.10"}
+
+	got := CheckNode(node, 2222, conn)
+
+	if conn.lastAddr != "192.168.1.10:2222" {
+		t.Errorf("connected to %q, want %q", conn.lastAddr, "192.168.1.10:2222")
+	}
+	if got.Online {
+		t.Error("expected Online=false")
+	}
+	if got.ErrorMsg != "connection refused" {
+		t.Errorf("got ErrorMsg %q, want %q", got.ErrorMsg, "connection refused")
+	}
+}
+
+// TestCheckNodeOnlineHappyPath verifies parsing of all 9 health check fields when
+// every SSH command succeeds.
+// Input: fake responses for OS, apt, EEPROM, K3s, reboot, disk, cgroup, temp, and uptime.
+// Expected: Online=true, session closed, and every NodeStatus field matches trimmed output.
+func TestCheckNodeOnlineHappyPath(t *testing.T) {
+	sess := &fakeSession{
+		responses: map[string]fakeResult{
+			"os-release":          {out: "Debian GNU/Linux 12 (bookworm)\n"},
+			"apt list":            {out: "3\n"},
+			"rpi-eeprom-update":   {out: "BOOTLOADER: up to date\n"},
+			"k3s --version":       {out: "v1.31.2+k3s1\n"},
+			"reboot-required":     {out: "JA\n"},
+			"df -h /":             {out: "42%\n"},
+			"cmdline.txt":         {out: "console=serial0 cgroup_enable=memory cgroup_memory=1\n"},
+			"vcgencmd":            {out: "48.2'C\n"},
+			"uptime -p":           {out: "up 2 days, 4 hours\n"},
+		},
+	}
+	conn := &fakeConnector{session: sess}
+	node := models.Node{Name: "P02", Host: "192.168.1.11"}
+
+	got := CheckNode(node, 22, conn)
+
+	if !sess.closed {
+		t.Error("expected SSH session to be closed")
+	}
+	if !got.Online {
+		t.Fatal("expected Online=true")
+	}
+	if got.OSVersion != "Debian GNU/Linux 12 (bookworm)" {
+		t.Errorf("OSVersion = %q", got.OSVersion)
+	}
+	if got.OSUpdates != "3 updates" {
+		t.Errorf("OSUpdates = %q, want %q", got.OSUpdates, "3 updates")
+	}
+	if got.EEPROMStatus != "Up-to-date" {
+		t.Errorf("EEPROMStatus = %q, want %q", got.EEPROMStatus, "Up-to-date")
+	}
+	if got.K3sVersion != "v1.31.2+k3s1" {
+		t.Errorf("K3sVersion = %q", got.K3sVersion)
+	}
+	if !got.RebootPending {
+		t.Error("expected RebootPending=true")
+	}
+	if got.DiskUsage != "42%" {
+		t.Errorf("DiskUsage = %q", got.DiskUsage)
+	}
+	if !got.CgroupOK {
+		t.Error("expected CgroupOK=true")
+	}
+	if got.Temp != "48.2'C" {
+		t.Errorf("Temp = %q", got.Temp)
+	}
+	if got.Uptime != "up 2 days, 4 hours" {
+		t.Errorf("Uptime = %q", got.Uptime)
+	}
+}
+
+// TestCheckNodeEEPROMAndCommandErrors verifies edge cases for EEPROM detection,
+// reboot/cgroup flags, and individual command errors.
+// Input: two subtests ("update available" and empty EEPROM output with failing commands).
+// Expected: accurate EEPROMStatus ("UPDATE BESCHIKBAAR" / "N.v.t."), false flags on
+// missing/failing checks, and "?" when a command returns an error.
+func TestCheckNodeEEPROMAndCommandErrors(t *testing.T) {
+	tests := []struct {
+		name           string
+		eeprom         fakeResult
+		wantEEPROM     string
+		reboot         fakeResult
+		wantReboot     bool
+		cgroup         fakeResult
+		wantCgroup     bool
+		temp           fakeResult
+		wantTemp       string
+	}{
+		{
+			name:       "eeprom update available",
+			eeprom:     fakeResult{out: "BOOTLOADER: update available"},
+			wantEEPROM: "UPDATE BESCHIKBAAR",
+			reboot:     fakeResult{out: "NEE"},
+			wantReboot: false,
+			cgroup:     fakeResult{out: "cgroup_enable=memory"},
+			wantCgroup: false,
+			temp:       fakeResult{err: errors.New("command not found")},
+			wantTemp:   "?",
+		},
+		{
+			name:       "eeprom empty output",
+			eeprom:     fakeResult{out: ""},
+			wantEEPROM: "N.v.t.",
+			reboot:     fakeResult{err: errors.New("boom")},
+			wantReboot: false,
+			cgroup:     fakeResult{err: errors.New("boom")},
+			wantCgroup: false,
+			temp:       fakeResult{out: "51.0'C"},
+			wantTemp:   "51.0'C",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &fakeSession{
+				responses: map[string]fakeResult{
+					"rpi-eeprom-update": tc.eeprom,
+					"reboot-required":   tc.reboot,
+					"cmdline.txt":       tc.cgroup,
+					"vcgencmd":          tc.temp,
+				},
+			}
+			got := CheckNode(models.Node{Name: "P03", Host: "192.168.1.12"}, 22, &fakeConnector{session: sess})
+
+			if got.EEPROMStatus != tc.wantEEPROM {
+				t.Errorf("EEPROMStatus = %q, want %q", got.EEPROMStatus, tc.wantEEPROM)
+			}
+			if got.RebootPending != tc.wantReboot {
+				t.Errorf("RebootPending = %v, want %v", got.RebootPending, tc.wantReboot)
+			}
+			if got.CgroupOK != tc.wantCgroup {
+				t.Errorf("CgroupOK = %v, want %v", got.CgroupOK, tc.wantCgroup)
+			}
+			if got.Temp != tc.wantTemp {
+				t.Errorf("Temp = %q, want %q", got.Temp, tc.wantTemp)
+			}
+		})
+	}
+}

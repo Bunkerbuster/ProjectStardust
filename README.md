@@ -7,7 +7,7 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
 
 
 
-[<img alt="alt_text"  src="Resources/ProjectStardust-K3sClusteroverview1.png" />]
+<img alt="alt_text"  src="Resources/ProjectStardust-K3sClusteroverview1.png" />
 
 
 
@@ -34,11 +34,12 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
 │   ├── inventory.json   # Local cluster nodes (gitignored)
 │   └── settings.cfg     # Local SSH settings (gitignored)
 ├── internal/
-│   ├── checker/         # SSH config and per-node health checks
+│   ├── checker/         # Per-node health checks and unit tests
 │   ├── loader/          # Loaders for settings, inventory, and templates
 │   ├── logger/          # File + console logger
 │   ├── models/          # Shared Go structs
-│   ├── runner/          # Step-by-step template runner
+│   ├── runner/          # Step-by-step template runner and unit tests
+│   ├── sshclient/       # Centralized SSH connector behind interfaces (see README inside)
 │   └── web/             # Local HTTP server and embedded HTML UI
 ├── templates/           # JSON maintenance templates
 └── main.go              # CLI entrypoint
@@ -112,12 +113,23 @@ go build -o stardust .
 
 *(On Windows, use `-o stardust.exe` and run `.\stardust.exe`.)*
 
+## Running Tests
+
+Unit tests live next to the source files they test (`*_test.go`), which is the standard Go convention — `go build` ignores them automatically.
+
+```bash
+go test -v ./...
+go vet ./...
+```
+
+Tests for `checker` and `runner` use fake implementations of `sshclient.Connector` and `sshclient.Session`, so they run without real cluster nodes.
+
 ## Roadmap
 
-- [ ] Centralized, reusable `sshclient` (behind an interface for easy mocking)
+- [x] Centralized, reusable `sshclient` (behind interfaces for easy mocking)
 - [ ] Bounded concurrency for health checks and node operations
-- [ ] Unit tests (`go test ./...` and `go test -race ./...`)
-- [ ] *Later:* revisit templates (e.g., Go registry instead of JSON files) and align role sorting (`control-plane` / `agent`)
+- [x] Unit tests for `sshclient`, `checker`, and `runner` (`go test ./...`)
+- [ ] *Later:* concurrency unit tests (`go test -race ./...`), templates (e.g., Go registry instead of JSON files), and aligning role sorting (`control-plane` / `agent`)
 - [ ] *Later:* node selection checkboxes, quick/full health checks, background polling, and node detail page
 - [ ] *Later:* dedicated K8s/Trino console via `P01`
 
