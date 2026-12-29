@@ -65,10 +65,11 @@ func CheckAllNodesStream(
 		for i, node := range nodes {
 			if results[i].Name == "" {
 				results[i] = models.NodeStatus{
-					Name:     node.Name,
-					Host:     node.Host,
-					Online:   false,
-					ErrorMsg: err.Error(),
+					Name:      node.Name,
+					Host:      node.Host,
+					Online:    false,
+					CheckedAt: time.Now(),
+					ErrorMsg:  err.Error(),
 				}
 			}
 		}
@@ -99,6 +100,7 @@ func CheckNode(node models.Node, port int, conn sshclient.Connector) models.Node
 		status.Online = false
 		status.ErrorMsg = err.Error() // <-- Toont nu de exacte reden
 		status.DurationMs = time.Since(started).Milliseconds()
+		status.CheckedAt = time.Now()
 		return status
 	}
 	defer sess.Close()
@@ -141,6 +143,7 @@ func CheckNode(node models.Node, port int, conn sshclient.Connector) models.Node
 	status.Uptime = run(sess, `uptime -p`)
 
 	status.DurationMs = time.Since(started).Milliseconds()
+	status.CheckedAt = time.Now()
 	return status
 }
 

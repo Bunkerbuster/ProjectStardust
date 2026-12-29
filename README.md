@@ -23,7 +23,7 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
   5. Start the local Web UI on `http://127.0.0.1:8080`
 - **Web UI** (`internal/web/`):
   - Node selection checkboxes (all, agents only, control-plane only, or individual nodes) validated server-side against `inventory.json`
-  - Live-streaming health check table via SSE (`/api/check/stream`, including temperature, uptime, and per-node duration)
+  - Live-streaming health check table via SSE (`/api/check/stream`, including temperature, uptime, duration, and per-node last-checked timestamp; existing rows stay visible and update in place when refreshing)
   - One-click phased template execution targeted at the selected nodes with log output in the browser
 - **Logging** (`internal/logger/`): writes template runs to both stdout and a timestamped log file in `logs/`
 

@@ -90,6 +90,8 @@
       font-weight: 500;
     }
     button.mini:hover { background: #475569; }
+    tr.refreshing { opacity: 0.65; }
+    .checked-time { color: #94a3b8; white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -129,6 +131,7 @@
           <th>TEMP</th>
           <th>UPTIME</th>
           <th>DUUR</th>
+          <th>LAATST</th>
         </tr>
       </thead>
       <tbody id="nodesBody"></tbody>
@@ -231,12 +234,25 @@
       });
     }
 
+    const nodeRows = new Map();
+
     function formatDuration(ms) {
       return typeof ms === 'number' ? (ms / 1000).toFixed(1) + 's' : '-';
     }
 
+    function formatCheckedAt(iso) {
+      if (!iso) return '-';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '-';
+      return d.toLocaleTimeString('nl-NL');
+    }
+
     function renderNodeRow(tr, n) {
       const dur = formatDuration(n.DurationMs);
+      const checked = formatCheckedAt(n.CheckedAt);
+      tr.classList.remove('refreshing');
+      tr.title = '';
+
       if (!n.Online) {
         tr.innerHTML = `
           <td><strong>${n.Name}</strong></td>
@@ -244,6 +260,7 @@
           <td class="err">OFFLINE</td>
           <td colspan="9" class="err">${n.ErrorMsg}</td>
           <td>${dur}</td>
+          <td class="checked-time">${checked}</td>
         `;
         return;
       }
@@ -275,7 +292,15 @@
         <td class="${tempClass}">${n.Temp}</td>
         <td>${n.Uptime}</td>
         <td>${dur}</td>
+        <td class="checked-time">${checked}</td>
       `;
+    }
+
+    function clearRefreshingState() {
+      nodeRows.forEach(tr => {
+        tr.classList.remove('refreshing');
+        tr.title = '';
+      });
     }
 
     function runCheck() {
@@ -304,17 +329,25 @@
         const info = JSON.parse(e.data);
         total = info.total;
         maxParallel = info.max_parallel;
-        tbody.innerHTML = '';
 
-        info.nodes.forEach((n, idx) => {
+        // Keep existing rows visible while refreshing; only add placeholders for nodes
+        // that have never been checked yet.
+        info.nodes.forEach((n) => {
+          const existing = nodeRows.get(n.name);
+          if (existing) {
+            existing.classList.add('refreshing');
+            existing.title = 'Bezig met vernieuwen...';
+            return;
+          }
+
           const tr = document.createElement('tr');
-          tr.id = `node-row-${idx}`;
           tr.innerHTML = `
             <td><strong>${n.name}</strong></td>
             <td>${n.host}</td>
             <td style="color:#94a3b8;">Controleren...</td>
-            <td colspan="10" style="color:#64748b;">Wacht op resultaat</td>
+            <td colspan="11" style="color:#64748b;">Wacht op resultaat</td>
           `;
+          nodeRows.set(n.name, tr);
           tbody.appendChild(tr);
         });
 
@@ -325,7 +358,7 @@
       source.addEventListener('node', (e) => {
         const payload = JSON.parse(e.data);
         done++;
-        const tr = document.getElementById(`node-row-${payload.index}`);
+        const tr = nodeRows.get(payload.status.Name);
         if (tr) {
           renderNodeRow(tr, payload.status);
         }
@@ -334,12 +367,14 @@
 
       source.addEventListener('done', (e) => {
         const info = JSON.parse(e.data);
+        clearRefreshingState();
         source.close();
         btn.disabled = false;
         status.textContent = `Laatst gecontroleerd: ${new Date().toLocaleTimeString('nl-NL')} (${done}/${total} in ${formatDuration(info.total_ms)})`;
       });
 
       source.onerror = () => {
+        clearRefreshingState();
         source.close();
         btn.disabled = false;
         status.textContent = 'Fout bij streamen van status (verbinding verbroken).';

@@ -87,6 +87,9 @@ func TestHandleCheckStreamEmitsSSEEvents(t *testing.T) {
 	if !(startIdx >= 0 && startIdx < p2Idx && p2Idx < p1Idx && p1Idx < doneIdx) {
 		t.Errorf("expected SSE order start < P02 < P01 < done, got:\n%s", body)
 	}
+	if !strings.Contains(body, `"CheckedAt":"`) {
+		t.Errorf("expected CheckedAt timestamp in SSE node payload, got:\n%s", body)
+	}
 }
 
 // TestSelectNodes verifies allowlist filtering, duplicate removal, inventory

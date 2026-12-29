@@ -1,5 +1,7 @@
 package models
 
+import "time"
+
 // Supported node role values matching config/inventory.json.
 const (
 	RoleControlPlane = "control-plane"
@@ -50,7 +52,8 @@ type NodeStatus struct {
 	CgroupOK      bool
 	Temp          string
 	Uptime        string
-	DurationMs    int64 // Total wall-clock duration of the check in milliseconds.
+	DurationMs    int64     // Total wall-clock duration of the check in milliseconds.
+	CheckedAt     time.Time // Timestamp when this check completed.
 	ErrorMsg      string
 }
 

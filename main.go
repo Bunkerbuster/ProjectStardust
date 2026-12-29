@@ -107,13 +107,17 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 
 	fmt.Printf("\nOverzicht (totaal: %s):\n", formatDurationMs(time.Since(started).Milliseconds()))
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT\tDUUR")
-	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------\t----")
+	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT\tDUUR\tLAATST")
+	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------\t----\t------")
 
 	for _, st := range statuses {
 		durTxt := formatDurationMs(st.DurationMs)
+		checkedTxt := "-"
+		if !st.CheckedAt.IsZero() {
+			checkedTxt = st.CheckedAt.Local().Format("15:04:05")
+		}
 		if !st.Online {
-			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\t\t\t\t\t\t\t%s\n", st.Name, st.Host, st.ErrorMsg, durTxt)
+			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\t\t\t\t\t\t\t%s\t%s\n", st.Name, st.Host, st.ErrorMsg, durTxt, checkedTxt)
 			continue
 		}
 		rebootTxt := "Nee"
@@ -124,8 +128,8 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 		if !st.CgroupOK {
 			cgroupTxt = "ONTBREEKT!"
 		}
-		fmt.Fprintf(w, "%s\t%s\tOnline\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			st.Name, st.Host, st.OSVersion, st.OSUpdates, st.EEPROMStatus, st.K3sVersion, st.DiskUsage, cgroupTxt, rebootTxt, durTxt)
+		fmt.Fprintf(w, "%s\t%s\tOnline\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			st.Name, st.Host, st.OSVersion, st.OSUpdates, st.EEPROMStatus, st.K3sVersion, st.DiskUsage, cgroupTxt, rebootTxt, durTxt, checkedTxt)
 	}
 
 	w.Flush()

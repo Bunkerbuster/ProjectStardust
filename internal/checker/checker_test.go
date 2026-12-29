@@ -335,4 +335,7 @@ func TestCheckAllNodesStreamReportsCompletionOrderAndDuration(t *testing.T) {
 	if got[0].DurationMs < 30 {
 		t.Errorf("expected P01 DurationMs >= 30, got %d", got[0].DurationMs)
 	}
+	if got[0].CheckedAt.IsZero() || got[1].CheckedAt.IsZero() {
+		t.Errorf("expected non-zero CheckedAt timestamps, got P01=%v P02=%v", got[0].CheckedAt, got[1].CheckedAt)
+	}
 }
