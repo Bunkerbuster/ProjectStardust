@@ -5,6 +5,14 @@
 
 A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspberry Pi nodes over SSH and running maintenance templates.
 
+
+
+[<img alt="alt_text"  src="Resources/ProjectStardust-K3sClusteroverview1.png" />]
+
+
+
+
+
 ## Features
 
 - **CLI menu** (`main.go`):
