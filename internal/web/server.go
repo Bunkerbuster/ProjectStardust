@@ -41,16 +41,104 @@ type templateInfo struct {
 	ControlPlaneParallel int    `json:"control_plane_parallel"` // Max concurrent control-plane nodes.
 }
 
+// nodeInfo is the lightweight JSON DTO returned by GET /api/nodes so the UI can
+// render selection checkboxes before running any SSH check.
+type nodeInfo struct {
+	Name string `json:"name"` // Display identifier (e.g. "P01").
+	Host string `json:"host"` // IP address or hostname.
+	Role string `json:"role"` // "control-plane" or "agent".
+}
+
+// selectNodes filters inventory down to the requested node names while preserving
+// inventory order and removing duplicates.
+//
+// Security: every requested name must exist in inventory (allowlist check).
+// Input:
+//   - inventory: full slice of known cluster nodes.
+//   - names: requested node names; if empty, all inventory nodes are returned.
+//
+// Output: a new slice of matching models.Node, or an error listing any unknown node name.
+func selectNodes(inventory []models.Node, names []string) ([]models.Node, error) {
+	if len(names) == 0 {
+		out := make([]models.Node, len(inventory))
+		copy(out, inventory)
+		return out, nil
+	}
+
+	known := make(map[string]bool, len(inventory))
+	for _, n := range inventory {
+		known[n.Name] = true
+	}
+
+	requested := make(map[string]bool, len(names))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if !known[name] {
+			return nil, fmt.Errorf("onbekende node: %s", name)
+		}
+		requested[name] = true
+	}
+
+	if len(requested) == 0 {
+		out := make([]models.Node, len(inventory))
+		copy(out, inventory)
+		return out, nil
+	}
+
+	var out []models.Node
+	for _, n := range inventory {
+		if requested[n.Name] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// parseNodesQuery parses a comma-separated "nodes" query parameter into individual
+// trimmed names, ignoring blank entries.
+func parseNodesQuery(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	names := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	return names
+}
+
 // routes builds the HTTP router for the dashboard and API endpoints.
 // Extracting route registration lets unit tests exercise handlers via httptest.
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/api/nodes", s.handleNodes)
 	mux.HandleFunc("/api/check", s.handleCheck)
 	mux.HandleFunc("/api/check/stream", s.handleCheckStream)
 	mux.HandleFunc("/api/templates", s.handleTemplates)
 	mux.HandleFunc("/api/run", s.handleRun)
 	return mux
+}
+
+// handleNodes returns all nodes from Inventory as a JSON array of nodeInfo so
+// the Web UI can populate selection checkboxes immediately on load.
+func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	list := make([]nodeInfo, 0, len(s.Inventory.Nodes))
+	for _, n := range s.Inventory.Nodes {
+		list = append(list, nodeInfo{
+			Name: n.Name,
+			Host: n.Host,
+			Role: n.Role,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(list)
 }
 
 // Start registers all HTTP routes and listens on addr until the process exits
@@ -67,10 +155,16 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Write(indexHTML)
 }
 
-// handleCheck runs checker.CheckAllNodes concurrently for every node in Inventory
-// (canceled if the HTTP client disconnects) and returns the ordered NodeStatus slice as JSON.
+// handleCheck runs checker.CheckAllNodes concurrently for the selected nodes
+// (optional ?nodes=P01,P04; defaults to all nodes) and returns JSON NodeStatus rows.
+// Returns HTTP 400 if any requested node name is not in Inventory.
 func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
-	results := checker.CheckAllNodes(r.Context(), s.Inventory.Nodes, s.Settings.SSH.Port, s.SSH, checker.DefaultMaxParallel)
+	nodes, err := selectNodes(s.Inventory.Nodes, parseNodesQuery(r.URL.Query().Get("nodes")))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	results := checker.CheckAllNodes(r.Context(), nodes, s.Settings.SSH.Port, s.SSH, checker.DefaultMaxParallel)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(results)
 }
@@ -86,14 +180,20 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, payload
 }
 
 // handleCheckStream streams health check results over Server-Sent Events (SSE)
-// as each node completes, so the Web UI updates rows live instead of waiting
-// for the slowest node.
+// as each selected node completes (optional ?nodes=P01,P04; defaults to all nodes).
+// Returns HTTP 400 if any requested node name is not in Inventory.
 //
 // Events emitted:
 //   - "start": {"total": N, "max_parallel": M, "nodes": [{"name": ..., "host": ...}]}
 //   - "node":  {"index": i, "status": <models.NodeStatus>} (in completion order)
 //   - "done":  {"total_ms": D}
 func (s *Server) handleCheckStream(w http.ResponseWriter, r *http.Request) {
+	nodes, err := selectNodes(s.Inventory.Nodes, parseNodesQuery(r.URL.Query().Get("nodes")))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "Streaming wordt niet ondersteund", http.StatusInternalServerError)
@@ -108,21 +208,21 @@ func (s *Server) handleCheckStream(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		Host string `json:"host"`
 	}
-	summaries := make([]nodeSummary, len(s.Inventory.Nodes))
-	for i, n := range s.Inventory.Nodes {
+	summaries := make([]nodeSummary, len(nodes))
+	for i, n := range nodes {
 		summaries[i] = nodeSummary{Name: n.Name, Host: n.Host}
 	}
 
 	started := time.Now()
 	writeSSE(w, flusher, "start", map[string]any{
-		"total":        len(s.Inventory.Nodes),
+		"total":        len(nodes),
 		"max_parallel": checker.DefaultMaxParallel,
 		"nodes":        summaries,
 	})
 
 	checker.CheckAllNodesStream(
 		r.Context(),
-		s.Inventory.Nodes,
+		nodes,
 		s.Settings.SSH.Port,
 		s.SSH,
 		checker.DefaultMaxParallel,
@@ -159,10 +259,10 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(list)
 }
 
-// handleRun accepts POST {"id":"<template-id>"}, validates the ID against the
-// compiled-in templates registry (allowlist), runs the template in role-based
-// phases across Inventory, logs to stdout + log file + response buffer, and
-// returns JSON {"output":"..."}.
+// handleRun accepts POST {"id":"<template-id>","nodes":["P04",...]}, validates
+// both the template ID and every node name against allowlists, runs the template
+// in role-based phases across the selected nodes (or all nodes when omitted), logs
+// to stdout + log file + response buffer, and returns JSON {"output":"..."}.
 func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Alleen POST toegestaan", http.StatusMethodNotAllowed)
@@ -170,7 +270,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		ID string `json:"id"`
+		ID    string   `json:"id"`
+		Nodes []string `json:"nodes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Ongeldig verzoek", http.StatusBadRequest)
@@ -180,6 +281,12 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	tpl, ok := templates.Get(req.ID)
 	if !ok {
 		http.Error(w, "Onbekend template ID", http.StatusBadRequest)
+		return
+	}
+
+	nodes, err := selectNodes(s.Inventory.Nodes, req.Nodes)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -196,7 +303,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	multiWriter := io.MultiWriter(os.Stdout, logFile, &buf)
 	webLog := log.New(multiWriter, "", log.Ldate|log.Ltime)
 
-	runner.ExecuteTemplatePhased(r.Context(), &tpl, s.Inventory.Nodes, s.Settings.SSH.Port, s.SSH, webLog)
+	runner.ExecuteTemplatePhased(r.Context(), &tpl, nodes, s.Settings.SSH.Port, s.SSH, webLog)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{

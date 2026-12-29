@@ -1,24 +1,34 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/sshclient"
+	"ProjectStardust/internal/templates"
 )
 
-// fakeConnector is a minimal concurrency-safe Connector for SSE handler tests.
+// fakeConnector is a minimal concurrency-safe Connector for handler tests.
 type fakeConnector struct {
-	delays map[string]time.Duration
+	mu      sync.Mutex
+	delays  map[string]time.Duration
+	visited []string
 }
 
-// Connect sleeps for the configured host delay (if any) and returns a fakeSession.
+// Connect records addr, sleeps for the configured host delay (if any), and returns a fakeSession.
 func (f *fakeConnector) Connect(addr string) (sshclient.Session, error) {
-	if d := f.delays[addr]; d > 0 {
+	f.mu.Lock()
+	d := f.delays[addr]
+	f.visited = append(f.visited, addr)
+	f.mu.Unlock()
+
+	if d > 0 {
 		time.Sleep(d)
 	}
 	return &fakeSession{}, nil
@@ -76,5 +86,152 @@ func TestHandleCheckStreamEmitsSSEEvents(t *testing.T) {
 	doneIdx := strings.Index(body, "event: done\n")
 	if !(startIdx >= 0 && startIdx < p2Idx && p2Idx < p1Idx && p1Idx < doneIdx) {
 		t.Errorf("expected SSE order start < P02 < P01 < done, got:\n%s", body)
+	}
+}
+
+// TestSelectNodes verifies allowlist filtering, duplicate removal, inventory
+// ordering, and rejection of unknown node names.
+// Expected: empty selection returns all nodes; ["P03","P01","P03"] returns
+// [P01, P03]; ["P99"] returns an error.
+func TestSelectNodes(t *testing.T) {
+	inv := []models.Node{
+		{Name: "P01", Host: "192.168.1.10", Role: models.RoleControlPlane},
+		{Name: "P02", Host: "192.168.1.11", Role: models.RoleAgent},
+		{Name: "P03", Host: "192.168.1.12", Role: models.RoleAgent},
+	}
+
+	all, err := selectNodes(inv, nil)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("selectNodes(nil) = (%d nodes, %v), want (3, nil)", len(all), err)
+	}
+
+	subset, err := selectNodes(inv, []string{"P03", "P01", "P03"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(subset) != 2 || subset[0].Name != "P01" || subset[1].Name != "P03" {
+		t.Errorf("got subset %+v, want [P01 P03]", subset)
+	}
+
+	if _, err := selectNodes(inv, []string{"P01", "P99"}); err == nil {
+		t.Error("expected error for unknown node P99, got nil")
+	}
+}
+
+// TestHandleNodes verifies that GET /api/nodes returns the inventory metadata
+// needed to render selection checkboxes in JSON format.
+// Expected: HTTP 200 and matching name/host/role entries.
+func TestHandleNodes(t *testing.T) {
+	srv := &Server{
+		Inventory: &models.Inventory{
+			Nodes: []models.Node{
+				{Name: "P01", Host: "192.168.1.10", Role: models.RoleControlPlane},
+				{Name: "P02", Host: "192.168.1.11", Role: models.RoleAgent},
+			},
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/nodes", nil)
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var got []nodeInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "P01" || got[0].Role != models.RoleControlPlane || got[1].Name != "P02" {
+		t.Errorf("unexpected nodes payload: %+v", got)
+	}
+}
+
+// TestHandleCheckStreamFilteredAndInvalid verifies that ?nodes= filters the SSE
+// stream to the selected nodes and rejects unknown node names with HTTP 400.
+// Expected: ?nodes=P02 checks only P02; ?nodes=P99 returns HTTP 400.
+func TestHandleCheckStreamFilteredAndInvalid(t *testing.T) {
+	settings := &models.Settings{}
+	settings.SSH.Port = 22
+	conn := &fakeConnector{}
+
+	srv := &Server{
+		Settings: settings,
+		Inventory: &models.Inventory{
+			Nodes: []models.Node{
+				{Name: "P01", Host: "192.168.1.10"},
+				{Name: "P02", Host: "192.168.1.11"},
+			},
+		},
+		SSH: conn,
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/check/stream?nodes=P02", nil)
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("filtered status = %d, want 200", rec.Code)
+	}
+	if len(conn.visited) != 1 || conn.visited[0] != "192.168.1.11:22" {
+		t.Errorf("visited = %v, want [192.168.1.11:22]", conn.visited)
+	}
+
+	badReq := httptest.NewRequest(http.MethodGet, "/api/check/stream?nodes=P99", nil)
+	badRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(badRec, badReq)
+
+	if badRec.Code != http.StatusBadRequest {
+		t.Errorf("invalid node status = %d, want 400", badRec.Code)
+	}
+}
+
+// TestHandleRunAllowlistValidation verifies that POST /api/run rejects unknown
+// template IDs and unknown node names with HTTP 400, and runs valid requests
+// exclusively on the selected nodes.
+// Uses t.Chdir(t.TempDir()) so runtime logs created by logger.Init stay isolated.
+func TestHandleRunAllowlistValidation(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	settings := &models.Settings{}
+	settings.SSH.Port = 22
+	conn := &fakeConnector{}
+
+	srv := &Server{
+		Settings: settings,
+		Inventory: &models.Inventory{
+			Nodes: []models.Node{
+				{Name: "P01", Host: "192.168.1.10", Role: models.RoleControlPlane, Order: 1},
+				{Name: "P02", Host: "192.168.1.11", Role: models.RoleAgent, Order: 2},
+			},
+		},
+		SSH: conn,
+	}
+
+	// Unknown template ID -> 400
+	badTplReq := httptest.NewRequest(http.MethodPost, "/api/run", strings.NewReader(`{"id":"../bad","nodes":["P02"]}`))
+	badTplRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(badTplRec, badTplReq)
+	if badTplRec.Code != http.StatusBadRequest {
+		t.Errorf("bad template status = %d, want 400", badTplRec.Code)
+	}
+
+	// Unknown node name -> 400
+	badNodeReq := httptest.NewRequest(http.MethodPost, "/api/run", strings.NewReader(`{"id":"`+templates.IDK3sUpdate+`","nodes":["P99"]}`))
+	badNodeRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(badNodeRec, badNodeReq)
+	if badNodeRec.Code != http.StatusBadRequest {
+		t.Errorf("bad node status = %d, want 400", badNodeRec.Code)
+	}
+
+	// Valid template ID + single node -> runs only on P02
+	okReq := httptest.NewRequest(http.MethodPost, "/api/run", strings.NewReader(`{"id":"`+templates.IDK3sUpdate+`","nodes":["P02"]}`))
+	okRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("valid run status = %d, want 200 (body: %s)", okRec.Code, okRec.Body.String())
+	}
+	if len(conn.visited) != 1 || conn.visited[0] != "192.168.1.11:22" {
+		t.Errorf("visited = %v, want [192.168.1.11:22]", conn.visited)
 	}
 }

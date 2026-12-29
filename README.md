@@ -22,8 +22,9 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
   4. Run K3s Update template
   5. Start the local Web UI on `http://127.0.0.1:8080`
 - **Web UI** (`internal/web/`):
-  - Overview table with health checks (including temperature and uptime)
-  - One-click template execution with live log output in the browser
+  - Node selection checkboxes (all, agents only, control-plane only, or individual nodes) validated server-side against `inventory.json`
+  - Live-streaming health check table via SSE (`/api/check/stream`, including temperature, uptime, and per-node duration)
+  - One-click phased template execution targeted at the selected nodes with log output in the browser
 - **Logging** (`internal/logger/`): writes template runs to both stdout and a timestamped log file in `logs/`
 
 ## Project Structure
@@ -132,7 +133,8 @@ Tests for `checker` and `runner` use fake implementations of `sshclient.Connecto
 - [x] Compiled-in Go template registry (`internal/templates`, allowlist pattern) and role sorting fix (`control-plane` / `agent`)
 - [x] Unit tests for `sshclient`, `pool`, `templates`, `checker`, `runner`, and `web` (`go test ./...`)
 - [x] Live streaming health check results (CLI progress + Web UI SSE `/api/check/stream`) with per-node duration (`DefaultMaxParallel = 5`)
-- [ ] *Later:* node selection checkboxes, quick/full health checks, background polling, and node detail page
+- [x] Node selection checkboxes in the Web UI (`GET /api/nodes` + server-side allowlist validation for checks and templates)
+- [ ] *Later:* quick/full 2-stage health checks, background polling, and node detail page
 - [ ] *Later:* dedicated K8s/Trino console via `P01`
 
 ## License

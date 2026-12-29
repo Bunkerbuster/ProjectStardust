@@ -62,10 +62,50 @@
       white-space: pre-wrap;
     }
     #statusMsg { color: #94a3b8; font-size: 0.9rem; margin-left: 8px; }
+    .node-select-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .node-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 0.85rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .node-chip input { cursor: pointer; margin: 0; }
+    .node-chip .role-tag { color: #94a3b8; font-size: 0.75rem; }
+    button.mini {
+      background: #334155;
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      font-weight: 500;
+    }
+    button.mini:hover { background: #475569; }
   </style>
 </head>
 <body>
   <h1>Project Stardust — K3s Cluster Control</h1>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Node selectie</h2>
+    <div class="buttons" style="margin-bottom:10px;">
+      <button class="mini" onclick="selectNodesBy('all')">Alle</button>
+      <button class="mini" onclick="selectNodesBy('agent')">Alleen agents</button>
+      <button class="mini" onclick="selectNodesBy('control-plane')">Control-plane</button>
+      <button class="mini" onclick="selectNodesBy('none')">Geen</button>
+      <span id="selectionCount" style="color:#94a3b8; font-size:0.85rem;"></span>
+    </div>
+    <div id="nodeCheckboxes" class="node-select-bar">Laden...</div>
+  </div>
 
   <div class="card">
     <div class="buttons">
@@ -106,6 +146,70 @@
   </div>
 
   <script>
+    let knownNodes = [];
+
+    async function loadNodes() {
+      const container = document.getElementById('nodeCheckboxes');
+      const res = await fetch('/api/nodes');
+      knownNodes = await res.json();
+      container.innerHTML = '';
+
+      if (!knownNodes || knownNodes.length === 0) {
+        container.textContent = 'Geen nodes gevonden in inventory.json.';
+        updateSelectionCount();
+        return;
+      }
+
+      knownNodes.forEach(n => {
+        const label = document.createElement('label');
+        label.className = 'node-chip';
+        label.title = `${n.host} (${n.role})`;
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = n.name;
+        cb.dataset.role = n.role;
+        cb.checked = true;
+        cb.onchange = updateSelectionCount;
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = n.name;
+
+        label.appendChild(cb);
+        label.appendChild(nameSpan);
+
+        if (n.role === 'control-plane') {
+          const roleSpan = document.createElement('span');
+          roleSpan.className = 'role-tag';
+          roleSpan.textContent = 'cp';
+          label.appendChild(roleSpan);
+        }
+
+        container.appendChild(label);
+      });
+
+      updateSelectionCount();
+    }
+
+    function getSelectedNodes() {
+      return Array.from(document.querySelectorAll('#nodeCheckboxes input[type="checkbox"]:checked'))
+        .map(cb => cb.value);
+    }
+
+    function selectNodesBy(mode) {
+      document.querySelectorAll('#nodeCheckboxes input[type="checkbox"]').forEach(cb => {
+        if (mode === 'all') cb.checked = true;
+        else if (mode === 'none') cb.checked = false;
+        else cb.checked = (cb.dataset.role === mode);
+      });
+      updateSelectionCount();
+    }
+
+    function updateSelectionCount() {
+      const sel = getSelectedNodes().length;
+      document.getElementById('selectionCount').textContent = `${sel}/${knownNodes.length} geselecteerd`;
+    }
+
     async function loadTemplates() {
       const container = document.getElementById('tplButtons');
       const res = await fetch('/api/templates');
@@ -175,8 +279,14 @@
     }
 
     function runCheck() {
-      const btn = document.getElementById('checkBtn');
+      const selected = getSelectedNodes();
       const status = document.getElementById('statusMsg');
+      if (selected.length === 0) {
+        status.textContent = 'Selecteer minimaal 1 node.';
+        return;
+      }
+
+      const btn = document.getElementById('checkBtn');
       const table = document.getElementById('nodesTable');
       const tbody = document.getElementById('nodesBody');
 
@@ -187,7 +297,8 @@
       let done = 0;
       let maxParallel = 0;
 
-      const source = new EventSource('/api/check/stream');
+      const query = encodeURIComponent(selected.join(','));
+      const source = new EventSource(`/api/check/stream?nodes=${query}`);
 
       source.addEventListener('start', (e) => {
         const info = JSON.parse(e.data);
@@ -236,21 +347,33 @@
     }
 
     async function runTemplate(id, name) {
-      if (!confirm(`Weet je zeker dat je "${name}" wilt uitvoeren op je cluster?`)) return;
+      const selected = getSelectedNodes();
+      const status = document.getElementById('statusMsg');
+      if (selected.length === 0) {
+        status.textContent = 'Selecteer minimaal 1 node.';
+        return;
+      }
+
+      if (!confirm(`Weet je zeker dat je "${name}" wilt uitvoeren op ${selected.length} node(s): ${selected.join(', ')}?`)) return;
 
       const logEl = document.getElementById('logOutput');
-      const status = document.getElementById('statusMsg');
       document.querySelectorAll('button').forEach(b => b.disabled = true);
 
-      status.textContent = `Bezig met uitvoeren van "${name}"...`;
-      logEl.textContent = `Template "${name}" gestart. Even geduld terwijl alle nodes worden bijgewerkt...`;
+      status.textContent = `Bezig met uitvoeren van "${name}" (${selected.length} nodes)...`;
+      logEl.textContent = `Template "${name}" gestart op: ${selected.join(', ')}...`;
 
       try {
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id })
+          body: JSON.stringify({ id, nodes: selected })
         });
+        if (!res.ok) {
+          const msg = await res.text();
+          logEl.textContent = 'Fout: ' + msg;
+          status.textContent = 'Fout opgetreden.';
+          return;
+        }
         const data = await res.json();
         logEl.textContent = data.output;
         status.textContent = `"${name}" afgerond.`;
@@ -262,6 +385,7 @@
       }
     }
 
+    loadNodes();
     loadTemplates();
   </script>
 </body>
