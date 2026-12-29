@@ -1,65 +1,118 @@
 # Project Stardust
 
-> *"Stardust"* — in *Star Wars: Rogue One* de geheime codenaam van de Death Star (vernoemd door Galen Erso naar zijn dochter Jyn).
-> In deze repo is **Project Stardust** de codenaam voor een lokaal Raspberry Pi K3s-clusterbeheertooltje in Go — zonder bewust ingebouwde thermische uitlaatschacht.
+> *"Stardust"* — in *Star Wars: Rogue One*, the secret codename for the Death Star (named by Galen Erso after his daughter, Jyn).
+> Here, **Project Stardust** is the codename for a local Raspberry Pi K3s cluster management tool written in Go — hopefully without an unguarded thermal exhaust port.
 
-Een lichtgewicht Go-tool (CLI + lokale Web UI) om een K3s-cluster op Raspberry Pi's via SSH te controleren en onderhoudstemplates uit te voeren.
+A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspberry Pi nodes over SSH and running maintenance templates.
 
-## Huidige mogelijkheden
+## Features
 
-- **CLI-menu** (`main.go`):
-  1. Health check op alle nodes (OS-versie, beschikbare apt-updates, EEPROM-status, K3s-versie, schijfruimte, cgroup-check, reboot-check)
-  2. OS Update template uitvoeren
-  3. EEPROM Update template uitvoeren
-  4. K3s Update template uitvoeren
-  5. Lokale Web UI starten op `http://127.0.0.1:8080`
+- **CLI menu** (`main.go`):
+  1. Health check across all nodes (OS version, pending apt updates, EEPROM status, K3s version, disk usage, cgroup check, reboot required)
+  2. Run OS Update template
+  3. Run EEPROM Update template
+  4. Run K3s Update template
+  5. Start the local Web UI on `http://127.0.0.1:8080`
 - **Web UI** (`internal/web/`):
-  - Overzichtstabel met health checks (inclusief temperatuur en uptime)
-  - Uitvoeren van templates met directe logweergave in de browser
-- **Logging** (`internal/logger/`): schrijft uitvoeringen tegelijk naar stdout en naar een logbestand in `logs/`
+  - Overview table with health checks (including temperature and uptime)
+  - One-click template execution with live log output in the browser
+- **Logging** (`internal/logger/`): writes template runs to both stdout and a timestamped log file in `logs/`
 
-## Projectstructuur
+## Project Structure
 
 ```text
 .
 ├── config/
-│   ├── inventory.json   # Lijst met cluster-nodes (naam, host, role, order)
-│   └── settings.cfg     # SSH-instellingen (user, port, key path, timeout)
+│   ├── inventory.json   # Local cluster nodes (gitignored)
+│   └── settings.cfg     # Local SSH settings (gitignored)
 ├── internal/
-│   ├── checker/         # SSH-config en health checks per node
-│   ├── loader/          # Inlezen van settings, inventory en templates
-│   ├── logger/          # Logbestand + console-uitvoer
-│   ├── models/          # Gedeelde Go structs
-│   ├── runner/          # Uitvoeren van template-stappen per node
-│   └── web/             # Lokale HTTP-server en embedded HTML UI
-├── templates/           # JSON-templates voor onderhoudstaken
-└── main.go              # CLI-startpunt
+│   ├── checker/         # SSH config and per-node health checks
+│   ├── loader/          # Loaders for settings, inventory, and templates
+│   ├── logger/          # File + console logger
+│   ├── models/          # Shared Go structs
+│   ├── runner/          # Step-by-step template runner
+│   └── web/             # Local HTTP server and embedded HTML UI
+├── templates/           # JSON maintenance templates
+└── main.go              # CLI entrypoint
 ```
 
-## Configuratie
+## Setup (Demo Config Files)
 
-Controleer vóór gebruik:
+Both `config/settings.cfg` and `config/inventory.json` are excluded in `.gitignore` so your local IPs and usernames are never committed. Create them manually before running the tool using the examples below.
 
-- `config/settings.cfg` — `ssh_user`, `ssh_port`, `ssh_key_path` (bijv. `~/.ssh/id_ed25519`), `ssh_timeout_seconds`
-- `config/inventory.json` — de nodes met `name`, `host`, `role` (`control-plane` / `agent`) en `order`
+### 1. `config/settings.cfg`
 
-> **Let op bij een publieke repo:** `config/settings.cfg` en `config/inventory.json` staan nu uitgecommentarieerd in `.gitignore`. Verwijder de `#` als je lokale IP-adressen en gebruikersnamen niet naar Git wilt pushen.
+```ini
+# SSH settings
+ssh_user=pi
+ssh_port=22
+ssh_key_path=~/.ssh/id_ed25519
+ssh_timeout_seconds=10
+```
 
-## Starten
+Defaults if omitted: `ssh_port=22`, `ssh_timeout_seconds=15`. Leading `~/` in `ssh_key_path` is automatically expanded to your home directory.
 
-Vereisten: Go (zie `go.mod`) en SSH-sleuteltoegang tot de nodes.
+### 2. `config/inventory.json`
 
-```powershell
+```json
+{
+  "nodes": [
+    { "name": "P01", "host": "192.168.1.10", "role": "control-plane", "order": 1 },
+    { "name": "P02", "host": "192.168.1.11", "role": "control-plane", "order": 2 },
+    { "name": "P03", "host": "192.168.1.12", "role": "agent", "order": 3 },
+    { "name": "P04", "host": "192.168.1.13", "role": "agent", "order": 4 }
+  ]
+}
+```
+
+## How to Run
+
+### Prerequisites
+
+- Go (see version in `go.mod`)
+- SSH key access to all cluster nodes
+
+### Run directly
+
+```bash
 go run .
 ```
 
-Kies daarna in het menu een actie (1–5).
+You will see an interactive menu:
 
-## Roadmap (stapsgewijs)
+```text
+=== Project Stardust - K3s Cluster Tool ===
+1. Health check (alle nodes controleren)
+2. OS Update template uitvoeren
+3. EEPROM Update template uitvoeren
+4. K3s Update template uitvoeren
+5. Lokale Web UI starten (http://127.0.0.1:8080)
+0. Afsluiten
+```
 
-- [ ] Centrale, herbruikbare `sshclient` (met interface voor eenvoudig mocken)
-- [ ] Bounded concurrency voor health checks en node-acties
-- [ ] Unit tests (`go test ./...` en `go test -race ./...`)
-- [ ] *Later:* templates herzien (eventueel in Go i.p.v. losse JSON-bestanden) en `role`-sortering opschonen (`control-plane` / `agent`)
-- [ ] *Later:* node-selectie (checkboxes), 2-traps snelle check, achtergrond-polling en detailpagina
-- [ ] *Later:* aparte K8s/Trino-console via `P01`
+- **Option `1`:** Connects to every node in `inventory.json` and prints a status table in your terminal.
+- **Options `2`–`4`:** Runs the matching template from `templates/` and writes output to both the terminal and `logs/<template>_YYYY-MM-DD_HH-MM-SS.log`.
+- **Option `5`:** Starts the local Web UI. Open `http://127.0.0.1:8080` in your browser to run health checks and templates. Press `Ctrl+C` in the terminal to stop the server.
+- **Option `0`:** Exit.
+
+### Optional: Build a binary
+
+```bash
+go build -o stardust .
+./stardust
+```
+
+*(On Windows, use `-o stardust.exe` and run `.\stardust.exe`.)*
+
+## Roadmap
+
+- [ ] Centralized, reusable `sshclient` (behind an interface for easy mocking)
+- [ ] Bounded concurrency for health checks and node operations
+- [ ] Unit tests (`go test ./...` and `go test -race ./...`)
+- [ ] *Later:* revisit templates (e.g., Go registry instead of JSON files) and align role sorting (`control-plane` / `agent`)
+- [ ] *Later:* node selection checkboxes, quick/full health checks, background polling, and node detail page
+- [ ] *Later:* dedicated K8s/Trino console via `P01`
+
+## License
+
+See [LICENSE](LICENSE).
