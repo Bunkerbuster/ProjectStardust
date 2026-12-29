@@ -2,10 +2,13 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/sshclient"
@@ -146,5 +149,94 @@ func TestExecuteTemplateStopsNodeOnStepErrorAndContinues(t *testing.T) {
 	}
 	if !strings.Contains(logs, "unreachable") {
 		t.Errorf("expected connect error in logs, got:\n%s", logs)
+	}
+}
+
+// concurrentFakeConnector is a thread-safe test double that tracks peak
+// concurrent sessions across nodes for ExecuteTemplateConcurrent tests.
+type concurrentFakeConnector struct {
+	active atomic.Int32
+	peak   atomic.Int32
+	delay  time.Duration
+}
+
+// Connect implements sshclient.Connector and updates active/peak concurrency counters.
+func (c *concurrentFakeConnector) Connect(addr string) (sshclient.Session, error) {
+	cur := c.active.Add(1)
+	for {
+		prev := c.peak.Load()
+		if cur <= prev || c.peak.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	return &concurrentFakeSession{
+		parent: c,
+		addr:   addr,
+	}, nil
+}
+
+// concurrentFakeSession records its own delay and decrements active count on Close.
+type concurrentFakeSession struct {
+	parent *concurrentFakeConnector
+	addr   string
+}
+
+// Run sleeps briefly to simulate remote work and returns a host-tagged output string.
+func (s *concurrentFakeSession) Run(cmd string) (string, error) {
+	if s.parent.delay > 0 {
+		time.Sleep(s.parent.delay)
+	}
+	return "ok:" + s.addr + ":" + cmd, nil
+}
+
+// Close decrements the parent's active session counter.
+func (s *concurrentFakeSession) Close() error {
+	s.parent.active.Add(-1)
+	return nil
+}
+
+// TestExecuteTemplateConcurrentBoundedAndOrdered verifies that concurrent template
+// execution respects maxParallel and emits complete, non-interleaved per-node log
+// blocks in sorted node order.
+// Input: 4 nodes, 2 steps each, maxParallel=2, 15ms per step.
+// Expected: peak concurrency is 2, every node block is contiguous, and P01..P04
+// appear in order in the final log output.
+func TestExecuteTemplateConcurrentBoundedAndOrdered(t *testing.T) {
+	conn := &concurrentFakeConnector{delay: 15 * time.Millisecond}
+	tpl := &models.Template{
+		Name:      "ParallelCheck",
+		OrderMode: "inventory_order",
+		Steps: []models.Step{
+			{Name: "Step A", Command: "cmdA"},
+			{Name: "Step B", Command: "cmdB"},
+		},
+	}
+	nodes := []models.Node{
+		{Name: "P01", Host: "192.168.1.10", Role: "agent", Order: 1},
+		{Name: "P02", Host: "192.168.1.11", Role: "agent", Order: 2},
+		{Name: "P03", Host: "192.168.1.12", Role: "agent", Order: 3},
+		{Name: "P04", Host: "192.168.1.13", Role: "agent", Order: 4},
+	}
+
+	var buf bytes.Buffer
+	ExecuteTemplateConcurrent(context.Background(), tpl, nodes, 22, conn, log.New(&buf, "", 0), 2)
+
+	if p := conn.peak.Load(); p > 2 || p < 2 {
+		t.Errorf("peak concurrency = %d, want 2", p)
+	}
+
+	logs := buf.String()
+	idx1 := strings.Index(logs, "--- Node: P01")
+	idx2 := strings.Index(logs, "--- Node: P02")
+	idx3 := strings.Index(logs, "--- Node: P03")
+	idx4 := strings.Index(logs, "--- Node: P04")
+	if !(idx1 >= 0 && idx1 < idx2 && idx2 < idx3 && idx3 < idx4) {
+		t.Errorf("expected ordered node blocks P01 < P02 < P03 < P04, got:\n%s", logs)
+	}
+
+	// Verify each node block stays contiguous (no interleaved lines from another node).
+	end1 := strings.Index(logs, "--- Klaar met P01 ---")
+	if end1 <= idx1 || end1 >= idx2 {
+		t.Errorf("expected P01 block to finish before P02 starts, got:\n%s", logs)
 	}
 }

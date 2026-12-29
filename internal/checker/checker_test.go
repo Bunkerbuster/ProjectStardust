@@ -1,9 +1,12 @@
 package checker
 
 import (
+	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/sshclient"
@@ -199,5 +202,99 @@ func TestCheckNodeEEPROMAndCommandErrors(t *testing.T) {
 				t.Errorf("Temp = %q, want %q", got.Temp, tc.wantTemp)
 			}
 		})
+	}
+}
+
+// perHostConnector is a concurrency-safe fakeConnector that returns a per-host
+// session (or delay) so CheckAllNodes tests can verify parallel ordering safely.
+type perHostConnector struct {
+	mu      sync.Mutex
+	delays  map[string]time.Duration // Address -> artificial delay before returning.
+	errs    map[string]error         // Address -> connection error.
+	visited []string                 // Recorded dial addresses.
+}
+
+// Connect implements sshclient.Connector with optional per-host latency.
+func (p *perHostConnector) Connect(addr string) (sshclient.Session, error) {
+	p.mu.Lock()
+	delay := p.delays[addr]
+	err := p.errs[addr]
+	p.visited = append(p.visited, addr)
+	p.mu.Unlock()
+
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &fakeSession{
+		responses: map[string]fakeResult{
+			"uptime -p": {out: "up 1 hour"},
+		},
+	}, nil
+}
+
+// TestCheckAllNodesPreservesOrderAndIsolatesErrors verifies concurrent health
+// checks across multiple nodes with differing latencies and one offline node.
+// Input: P01 (30ms delay), P02 (offline), P03 (0ms delay), maxParallel=3.
+// Expected: returned slice stays in [P01, P02, P03] order, P02 is marked offline
+// with its error message, and P01/P03 remain online.
+func TestCheckAllNodesPreservesOrderAndIsolatesErrors(t *testing.T) {
+	conn := &perHostConnector{
+		delays: map[string]time.Duration{
+			"192.168.1.10:22": 30 * time.Millisecond,
+			"192.168.1.12:22": 0,
+		},
+		errs: map[string]error{
+			"192.168.1.11:22": errors.New("timeout"),
+		},
+	}
+	nodes := []models.Node{
+		{Name: "P01", Host: "192.168.1.10"},
+		{Name: "P02", Host: "192.168.1.11"},
+		{Name: "P03", Host: "192.168.1.12"},
+	}
+
+	got := CheckAllNodes(context.Background(), nodes, 22, conn, 3)
+
+	if len(got) != 3 {
+		t.Fatalf("got %d results, want 3", len(got))
+	}
+	if got[0].Name != "P01" || !got[0].Online || got[0].Uptime != "up 1 hour" {
+		t.Errorf("unexpected P01 status: %+v", got[0])
+	}
+	if got[1].Name != "P02" || got[1].Online || got[1].ErrorMsg != "timeout" {
+		t.Errorf("unexpected P02 status: %+v", got[1])
+	}
+	if got[2].Name != "P03" || !got[2].Online {
+		t.Errorf("unexpected P03 status: %+v", got[2])
+	}
+}
+
+// TestCheckAllNodesCanceledContext verifies that nodes skipped due to an already
+// canceled context are returned as offline with the context error message instead
+// of empty NodeStatus structs.
+// Expected: both P01 and P02 have Online=false, matching Name/Host, and non-empty ErrorMsg.
+func TestCheckAllNodesCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	nodes := []models.Node{
+		{Name: "P01", Host: "192.168.1.10"},
+		{Name: "P02", Host: "192.168.1.11"},
+	}
+	got := CheckAllNodes(ctx, nodes, 22, &perHostConnector{}, 2)
+
+	for i, n := range nodes {
+		if got[i].Name != n.Name || got[i].Host != n.Host {
+			t.Errorf("got[%d] identity = %s/%s, want %s/%s", i, got[i].Name, got[i].Host, n.Name, n.Host)
+		}
+		if got[i].Online {
+			t.Errorf("got[%d] expected Online=false", i)
+		}
+		if got[i].ErrorMsg != context.Canceled.Error() {
+			t.Errorf("got[%d] ErrorMsg = %q, want %q", i, got[i].ErrorMsg, context.Canceled.Error())
+		}
 	}
 }

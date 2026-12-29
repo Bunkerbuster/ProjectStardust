@@ -1,12 +1,60 @@
 package checker
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"ProjectStardust/internal/models"
+	"ProjectStardust/internal/pool"
 	"ProjectStardust/internal/sshclient"
 )
+
+// DefaultMaxParallel is the default upper bound on concurrent node health checks.
+const DefaultMaxParallel = 10
+
+// CheckAllNodes runs CheckNode across all nodes concurrently using a bounded worker
+// pool and returns the statuses in the exact same order as nodes.
+//
+// Input:
+//   - ctx: cancellation context; if canceled, pending nodes are marked offline with ctx.Err().
+//   - nodes: slice of cluster nodes to inspect.
+//   - port: SSH port used for all nodes.
+//   - conn: shared sshclient.Connector (safe for concurrent use).
+//   - maxParallel: maximum simultaneous checks; values <= 0 default to 1 (sequential).
+//
+// Output: a slice of models.NodeStatus aligned 1-to-1 with nodes.
+func CheckAllNodes(
+	ctx context.Context,
+	nodes []models.Node,
+	port int,
+	conn sshclient.Connector,
+	maxParallel int,
+) []models.NodeStatus {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	results := pool.Map(ctx, nodes, maxParallel, func(_ context.Context, node models.Node) models.NodeStatus {
+		return CheckNode(node, port, conn)
+	})
+
+	// Populate identity and reason for any nodes skipped due to context cancellation.
+	if err := ctx.Err(); err != nil {
+		for i, node := range nodes {
+			if results[i].Name == "" {
+				results[i] = models.NodeStatus{
+					Name:     node.Name,
+					Host:     node.Host,
+					Online:   false,
+					ErrorMsg: err.Error(),
+				}
+			}
+		}
+	}
+
+	return results
+}
 
 // CheckNode opens an SSH session to node on the given port using conn and runs
 // a fixed set of read-only health checks over that single session.

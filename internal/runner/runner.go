@@ -1,17 +1,20 @@
 package runner
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"log"
 	"sort"
 	"strings"
 
 	"ProjectStardust/internal/models"
+	"ProjectStardust/internal/pool"
 	"ProjectStardust/internal/sshclient"
 )
 
 // ExecuteTemplate sorts nodes according to tpl.OrderMode and executes every step
-// of tpl on each node sequentially, writing progress and command output to logger.
+// of tpl on each node sequentially (maxParallel=1), streaming progress to logger.
 //
 // Input: template definition, node list, SSH port, sshclient.Connector, and target logger.
 // Output: no return value; progress, step outputs, and errors are written to logger.
@@ -23,16 +26,83 @@ func ExecuteTemplate(
 	conn sshclient.Connector,
 	logger *log.Logger,
 ) {
+	ExecuteTemplateConcurrent(context.Background(), tpl, nodes, port, conn, logger, 1)
+}
+
+// ExecuteTemplateConcurrent sorts nodes according to tpl.OrderMode and executes tpl
+// across them with at most maxParallel nodes running simultaneously.
+//
+// When maxParallel <= 1, nodes run sequentially and log output streams live.
+// When maxParallel > 1, each node buffers its own log lines via runNodeBuffered and
+// the completed blocks are written atomically in sorted node order so output never
+// interleaves across concurrent nodes.
+//
+// Input:
+//   - ctx: cancellation context; if nil, context.Background() is used.
+//   - tpl: template containing steps and OrderMode.
+//   - nodes: slice of target nodes (never mutated).
+//   - port: SSH port used for all nodes.
+//   - conn: shared sshclient.Connector (safe for concurrent use).
+//   - logger: destination logger for progress and step output.
+//   - maxParallel: maximum simultaneous nodes; values <= 0 default to 1 (sequential).
+//
+// Output: no return value; all output is written to logger.
+func ExecuteTemplateConcurrent(
+	ctx context.Context,
+	tpl *models.Template,
+	nodes []models.Node,
+	port int,
+	conn sshclient.Connector,
+	logger *log.Logger,
+	maxParallel int,
+) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	sorted := sortNodes(nodes, tpl.OrderMode)
 
 	logger.Printf("=== Start template: %s ===", tpl.Name)
 	logger.Printf("Volgorde modus: %s (%d nodes)", tpl.OrderMode, len(sorted))
 
-	for _, node := range sorted {
-		runNode(tpl, node, port, conn, logger)
+	if maxParallel <= 1 {
+		for _, node := range sorted {
+			if ctx.Err() != nil {
+				logger.Printf("Afgebroken vóór %s: %v", node.Name, ctx.Err())
+				break
+			}
+			runNode(tpl, node, port, conn, logger)
+		}
+	} else {
+		blocks := pool.Map(ctx, sorted, maxParallel, func(_ context.Context, node models.Node) string {
+			return runNodeBuffered(tpl, node, port, conn)
+		})
+		for i, block := range blocks {
+			if block == "" {
+				if ctx.Err() != nil {
+					logger.Printf("Overgeslagen (%s): %v", sorted[i].Name, ctx.Err())
+				}
+				continue
+			}
+			logger.Print(block)
+		}
 	}
 
 	logger.Printf("\n=== Template '%s' afgerond ===", tpl.Name)
+}
+
+// runNodeBuffered runs runNode against an isolated in-memory buffer so concurrent
+// executions produce non-interleaved log blocks per node.
+func runNodeBuffered(
+	tpl *models.Template,
+	node models.Node,
+	port int,
+	conn sshclient.Connector,
+) string {
+	var buf bytes.Buffer
+	nodeLog := log.New(&buf, "", 0)
+	runNode(tpl, node, port, conn, nodeLog)
+	return strings.TrimRight(buf.String(), "\n")
 }
 
 // runNode opens a single SSH session for node, executes tpl.Steps in order, and

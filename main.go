@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -86,8 +87,8 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT")
 	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------")
 
-	for _, node := range inventory.Nodes {
-		st := checker.CheckNode(node, settings.SSH.Port, sshConn)
+	statuses := checker.CheckAllNodes(context.Background(), inventory.Nodes, settings.SSH.Port, sshConn, checker.DefaultMaxParallel)
+	for _, st := range statuses {
 		if !st.Online {
 			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\n", st.Name, st.Host, st.ErrorMsg)
 			continue

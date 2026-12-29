@@ -58,14 +58,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Write(indexHTML)
 }
 
-// handleCheck runs checker.CheckNode for every node in Inventory and returns
-// the resulting slice of models.NodeStatus as JSON.
+// handleCheck runs checker.CheckAllNodes concurrently for every node in Inventory
+// (canceled if the HTTP client disconnects) and returns the ordered NodeStatus slice as JSON.
 func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
-	results := make([]models.NodeStatus, 0, len(s.Inventory.Nodes))
-	for _, node := range s.Inventory.Nodes {
-		st := checker.CheckNode(node, s.Settings.SSH.Port, s.SSH)
-		results = append(results, st)
-	}
+	results := checker.CheckAllNodes(r.Context(), s.Inventory.Nodes, s.Settings.SSH.Port, s.SSH, checker.DefaultMaxParallel)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(results)
 }
