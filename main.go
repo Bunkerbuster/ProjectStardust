@@ -1,0 +1,115 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"text/tabwriter"
+
+	"golang.org/x/crypto/ssh"
+
+	"ProjectStardust/internal/checker"
+	"ProjectStardust/internal/loader"
+	"ProjectStardust/internal/logger"
+	"ProjectStardust/internal/models"
+	"ProjectStardust/internal/runner"
+	"ProjectStardust/internal/web"
+)
+
+func main() {
+	settings, err := loader.LoadSettings("config/settings.cfg")
+	if err != nil {
+		log.Fatalf("Fout bij laden settings.cfg: %v", err)
+	}
+	inventory, err := loader.LoadInventory("config/inventory.json")
+	if err != nil {
+		log.Fatalf("Fout bij laden inventory.json: %v", err)
+	}
+
+	sshCfg, err := checker.CreateSSHConfig(settings)
+
+	if err != nil {
+		log.Fatalf("Fout bij laden SSH key: %v", err)
+	}
+
+	fmt.Println("\n=== Project Stardust - K3s Cluster Tool ===")
+	fmt.Println("1. Health check (alle nodes controleren)")
+	fmt.Println("2. OS Update template uitvoeren")
+	fmt.Println("3. EEPROM Update template uitvoeren")
+	fmt.Println("4. K3s Update template uitvoeren")
+	fmt.Println("5. Lokale Web UI starten (http://127.0.0.1:8080)")
+	fmt.Println("0. Afsluiten")
+	fmt.Print("\nMaak een keuze (0-4): ")
+
+	reader := bufio.NewReader(os.Stdin)
+	choice, _ := reader.ReadString('\n')
+	choice = strings.TrimSpace(choice)
+
+	switch choice {
+	case "1":
+		runHealthCheck(inventory, settings, sshCfg)
+	case "2":
+		runTemplate("templates/os_update.json", inventory, settings, sshCfg)
+	case "3":
+		runTemplate("templates/eeprom_update.json", inventory, settings, sshCfg)
+	case "4":
+		runTemplate("templates/k3s_update.json", inventory, settings, sshCfg)
+	case "5":
+		srv := &web.Server{
+			Settings:  settings,
+			Inventory: inventory,
+			SSHCfg:    sshCfg,
+		}
+		log.Fatal(srv.Start("127.0.0.1:8080"))
+
+	case "0":
+		fmt.Println("Tot ziens!")
+	default:
+		fmt.Println("Ongeldige keuze.")
+	}
+}
+
+func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshCfg *ssh.ClientConfig) {
+	fmt.Println("\nCluster controleren...")
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT")
+	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------")
+
+	for _, node := range inventory.Nodes {
+		st := checker.CheckNode(node, settings.SSH.Port, sshCfg)
+		if !st.Online {
+			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\n", st.Name, st.Host, st.ErrorMsg)
+			continue
+		}
+		rebootTxt := "Nee"
+		if st.RebootPending {
+			rebootTxt = "JA!"
+		}
+		cgroupTxt := "OK"
+		if !st.CgroupOK {
+			cgroupTxt = "ONTBREEKT!"
+		}
+		fmt.Fprintf(w, "%s\t%s\tOnline\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			st.Name, st.Host, st.OSVersion, st.OSUpdates, st.EEPROMStatus, st.K3sVersion, st.DiskUsage, cgroupTxt, rebootTxt)
+	}
+
+	w.Flush()
+}
+
+func runTemplate(path string, inventory *models.Inventory, settings *models.Settings, sshCfg *ssh.ClientConfig) {
+	tpl, err := loader.LoadTemplate(path)
+	if err != nil {
+		log.Fatalf("Fout bij laden template %s: %v", path, err)
+	}
+
+	appLog, logFile, err := logger.Init("logs", strings.ReplaceAll(strings.ToLower(tpl.Name), " ", "_"))
+	if err != nil {
+		log.Fatalf("Fout bij aanmaken logbestand: %v", err)
+	}
+	defer logFile.Close()
+
+	runner.ExecuteTemplate(tpl, inventory.Nodes, settings.SSH.Port, sshCfg, appLog)
+}

@@ -1,0 +1,11 @@
+{
+  "name": "K3s Update (masters eerst)",
+  "description": "Toont huidige k3s versie. Pas de versie in het commando aan voordat je uitvoert.",
+  "order_mode": "masters_first",
+  "steps": [
+    {
+      "name": "Huidige k3s versie",
+      "command": "k3s --version | head -n 1"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "OS Update (gefaseerd)",
+  "description": "Ververst pakketlijsten, voert upgrade uit en checkt of een reboot nodig is.",
+  "order_mode": "workers_first",
+  "steps": [
+    {
+      "name": "Pakketlijst verversen",
+      "command": "sudo apt-get update -y"
+    },
+    {
+      "name": "Systeem upgraden",
+      "command": "sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"
+    },
+    {
+      "name": "Oude pakketten opruimen",
+      "command": "sudo apt-get autoremove -y"
+    },
+    {
+      "name": "Check reboot nodig",
+      "command": "if [ -f /var/run/reboot-required ]; then echo 'REBOOT NODIG'; else echo 'Geen reboot nodig'; fi"
+    }
+  ]
+}

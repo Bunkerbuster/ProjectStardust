@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <title>Project Stardust - K3s Cluster</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      margin: 0;
+      padding: 24px;
+    }
+    h1 { margin-top: 0; font-size: 1.6rem; }
+    h2 { font-size: 1.1rem; margin-top: 28px; color: #94a3b8; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 20px;
+    }
+    .buttons { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button {
+      background: #3b82f6;
+      color: white;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.95rem;
+      font-weight: 500;
+    }
+    button:hover { background: #2563eb; }
+    button:disabled { background: #475569; cursor: wait; }
+    button.tpl { background: #0f766e; }
+    button.tpl:hover { background: #0d9488; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 14px;
+      font-size: 0.9rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid #334155;
+    }
+    th { color: #94a3b8; font-weight: 600; }
+    .ok { color: #4ade80; font-weight: 600; }
+    .warn { color: #fbbf24; font-weight: 600; }
+    .err { color: #f87171; font-weight: 600; }
+    pre {
+      background: #020617;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 14px;
+      overflow-x: auto;
+      max-height: 400px;
+      font-size: 0.85rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+    #statusMsg { color: #94a3b8; font-size: 0.9rem; margin-left: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Project Stardust — K3s Cluster Control</h1>
+
+  <div class="card">
+    <div class="buttons">
+      <button id="checkBtn" onclick="runCheck()">Health Check uitvoeren</button>
+      <span id="statusMsg">Klaar</span>
+    </div>
+
+    <table id="nodesTable" style="display:none;">
+      <thead>
+        <tr>
+          <th>NODE</th>
+          <th>HOST</th>
+          <th>STATUS</th>
+          <th>OS VERSIE</th>
+          <th>UPDATES</th>
+          <th>EEPROM</th>
+          <th>K3S</th>
+          <th>DISK</th>
+          <th>CGROUP</th>
+          <th>REBOOT</th>
+          <th>TEMP</th>
+          <th>UPTIME</th>
+        </tr>
+      </thead>
+      <tbody id="nodesBody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Templates uitvoeren</h2>
+    <div id="tplButtons" class="buttons">Laden...</div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Uitvoer &amp; Log</h2>
+    <pre id="logOutput">Nog geen template uitgevoerd.</pre>
+  </div>
+
+  <script>
+    async function loadTemplates() {
+      const container = document.getElementById('tplButtons');
+      const res = await fetch('/api/templates');
+      const list = await res.json();
+      container.innerHTML = '';
+
+      if (!list || list.length === 0) {
+        container.textContent = 'Geen JSON templates gevonden in de map templates/.';
+        return;
+      }
+
+      list.forEach(tpl => {
+        const btn = document.createElement('button');
+        btn.className = 'tpl';
+        btn.textContent = tpl.name;
+        btn.title = tpl.description;
+        btn.onclick = () => runTemplate(tpl.file, tpl.name);
+        container.appendChild(btn);
+      });
+    }
+
+    async function runCheck() {
+      const btn = document.getElementById('checkBtn');
+      const status = document.getElementById('statusMsg');
+      const table = document.getElementById('nodesTable');
+      const tbody = document.getElementById('nodesBody');
+
+      btn.disabled = true;
+      status.textContent = 'Alle nodes controleren (even geduld)...';
+
+      try {
+        const res = await fetch('/api/check');
+        const nodes = await res.json();
+        tbody.innerHTML = '';
+
+        nodes.forEach(n => {
+          const tr = document.createElement('tr');
+          if (!n.Online) {
+            tr.innerHTML = `
+              <td>${n.Name}</td>
+              <td>${n.Host}</td>
+              <td class="err">OFFLINE</td>
+              <td colspan="7" class="err">${n.ErrorMsg}</td>
+            `;
+          } else {
+            const updClass = n.OSUpdates.startsWith('0 ') ? 'ok' : 'warn';
+            const eepClass = n.EEPROMStatus === 'Up-to-date' ? 'ok' : 'warn';
+            const cgClass = n.CgroupOK ? 'ok' : 'err';
+            const rebClass = n.RebootPending ? 'warn' : 'ok';
+
+            const tempVal = parseFloat(n.Temp);
+            let tempClass = "grey";
+
+            if (!isNaN(tempVal)) {
+              if (tempVal < 45) { tempClass = 'ok'; }
+              else if (tempVal < 60) { tempClass = 'warn'; }
+              else { tempClass = 'err'; }
+            }
+
+            tr.innerHTML = `
+              <td><strong>${n.Name}</strong></td>
+              <td>${n.Host}</td>
+              <td class="ok">Online</td>
+              <td>${n.OSVersion}</td>
+              <td class="${updClass}">${n.OSUpdates}</td>
+              <td class="${eepClass}">${n.EEPROMStatus}</td>
+              <td>${n.K3sVersion}</td>
+              <td>${n.DiskUsage}</td>
+              <td class="${cgClass}">${n.CgroupOK ? 'OK' : 'ONTBREEKT!'}</td>
+              <td class="${rebClass}">${n.RebootPending ? 'JA!' : 'Nee'}</td>
+              <td class="${tempClass}">${n.Temp}</td>
+              <td>${n.Uptime}</td>
+            `;
+          }
+          tbody.appendChild(tr);
+        });
+
+        table.style.display = 'table';
+        status.textContent = 'Laatst gecontroleerd: ' + new Date().toLocaleTimeString('nl-NL');
+      } catch (err) {
+        status.textContent = 'Fout bij ophalen status: ' + err;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function runTemplate(file, name) {
+      if (!confirm(`Weet je zeker dat je "${name}" wilt uitvoeren op je cluster?`)) return;
+
+      const logEl = document.getElementById('logOutput');
+      const status = document.getElementById('statusMsg');
+      document.querySelectorAll('button').forEach(b => b.disabled = true);
+
+      status.textContent = `Bezig met uitvoeren van "${name}"...`;
+      logEl.textContent = `Template "${name}" gestart. Even geduld terwijl alle nodes worden bijgewerkt...`;
+
+      try {
+        const res = await fetch('/api/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file })
+        });
+        const data = await res.json();
+        logEl.textContent = data.output;
+        status.textContent = `"${name}" afgerond.`;
+      } catch (err) {
+        logEl.textContent = 'Fout tijdens uitvoeren: ' + err;
+        status.textContent = 'Fout opgetreden.';
+      } finally {
+        document.querySelectorAll('button').forEach(b => b.disabled = false);
+      }
+    }
+
+    loadTemplates();
+  </script>
+</body>
+</html>
