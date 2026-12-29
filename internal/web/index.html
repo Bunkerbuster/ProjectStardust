@@ -88,6 +88,7 @@
           <th>REBOOT</th>
           <th>TEMP</th>
           <th>UPTIME</th>
+          <th>DUUR</th>
         </tr>
       </thead>
       <tbody id="nodesBody"></tbody>
@@ -126,69 +127,112 @@
       });
     }
 
-    async function runCheck() {
+    function formatDuration(ms) {
+      return typeof ms === 'number' ? (ms / 1000).toFixed(1) + 's' : '-';
+    }
+
+    function renderNodeRow(tr, n) {
+      const dur = formatDuration(n.DurationMs);
+      if (!n.Online) {
+        tr.innerHTML = `
+          <td><strong>${n.Name}</strong></td>
+          <td>${n.Host}</td>
+          <td class="err">OFFLINE</td>
+          <td colspan="9" class="err">${n.ErrorMsg}</td>
+          <td>${dur}</td>
+        `;
+        return;
+      }
+
+      const updClass = n.OSUpdates.startsWith('0 ') ? 'ok' : 'warn';
+      const eepClass = n.EEPROMStatus === 'Up-to-date' ? 'ok' : 'warn';
+      const cgClass = n.CgroupOK ? 'ok' : 'err';
+      const rebClass = n.RebootPending ? 'warn' : 'ok';
+
+      const tempVal = parseFloat(n.Temp);
+      let tempClass = "grey";
+      if (!isNaN(tempVal)) {
+        if (tempVal < 45) { tempClass = 'ok'; }
+        else if (tempVal < 60) { tempClass = 'warn'; }
+        else { tempClass = 'err'; }
+      }
+
+      tr.innerHTML = `
+        <td><strong>${n.Name}</strong></td>
+        <td>${n.Host}</td>
+        <td class="ok">Online</td>
+        <td>${n.OSVersion}</td>
+        <td class="${updClass}">${n.OSUpdates}</td>
+        <td class="${eepClass}">${n.EEPROMStatus}</td>
+        <td>${n.K3sVersion}</td>
+        <td>${n.DiskUsage}</td>
+        <td class="${cgClass}">${n.CgroupOK ? 'OK' : 'ONTBREEKT!'}</td>
+        <td class="${rebClass}">${n.RebootPending ? 'JA!' : 'Nee'}</td>
+        <td class="${tempClass}">${n.Temp}</td>
+        <td>${n.Uptime}</td>
+        <td>${dur}</td>
+      `;
+    }
+
+    function runCheck() {
       const btn = document.getElementById('checkBtn');
       const status = document.getElementById('statusMsg');
       const table = document.getElementById('nodesTable');
       const tbody = document.getElementById('nodesBody');
 
       btn.disabled = true;
-      status.textContent = 'Alle nodes controleren (even geduld)...';
+      status.textContent = 'Verbinding starten...';
 
-      try {
-        const res = await fetch('/api/check');
-        const nodes = await res.json();
+      let total = 0;
+      let done = 0;
+      let maxParallel = 0;
+
+      const source = new EventSource('/api/check/stream');
+
+      source.addEventListener('start', (e) => {
+        const info = JSON.parse(e.data);
+        total = info.total;
+        maxParallel = info.max_parallel;
         tbody.innerHTML = '';
 
-        nodes.forEach(n => {
+        info.nodes.forEach((n, idx) => {
           const tr = document.createElement('tr');
-          if (!n.Online) {
-            tr.innerHTML = `
-              <td>${n.Name}</td>
-              <td>${n.Host}</td>
-              <td class="err">OFFLINE</td>
-              <td colspan="7" class="err">${n.ErrorMsg}</td>
-            `;
-          } else {
-            const updClass = n.OSUpdates.startsWith('0 ') ? 'ok' : 'warn';
-            const eepClass = n.EEPROMStatus === 'Up-to-date' ? 'ok' : 'warn';
-            const cgClass = n.CgroupOK ? 'ok' : 'err';
-            const rebClass = n.RebootPending ? 'warn' : 'ok';
-
-            const tempVal = parseFloat(n.Temp);
-            let tempClass = "grey";
-
-            if (!isNaN(tempVal)) {
-              if (tempVal < 45) { tempClass = 'ok'; }
-              else if (tempVal < 60) { tempClass = 'warn'; }
-              else { tempClass = 'err'; }
-            }
-
-            tr.innerHTML = `
-              <td><strong>${n.Name}</strong></td>
-              <td>${n.Host}</td>
-              <td class="ok">Online</td>
-              <td>${n.OSVersion}</td>
-              <td class="${updClass}">${n.OSUpdates}</td>
-              <td class="${eepClass}">${n.EEPROMStatus}</td>
-              <td>${n.K3sVersion}</td>
-              <td>${n.DiskUsage}</td>
-              <td class="${cgClass}">${n.CgroupOK ? 'OK' : 'ONTBREEKT!'}</td>
-              <td class="${rebClass}">${n.RebootPending ? 'JA!' : 'Nee'}</td>
-              <td class="${tempClass}">${n.Temp}</td>
-              <td>${n.Uptime}</td>
-            `;
-          }
+          tr.id = `node-row-${idx}`;
+          tr.innerHTML = `
+            <td><strong>${n.name}</strong></td>
+            <td>${n.host}</td>
+            <td style="color:#94a3b8;">Controleren...</td>
+            <td colspan="10" style="color:#64748b;">Wacht op resultaat</td>
+          `;
           tbody.appendChild(tr);
         });
 
         table.style.display = 'table';
-        status.textContent = 'Laatst gecontroleerd: ' + new Date().toLocaleTimeString('nl-NL');
-      } catch (err) {
-        status.textContent = 'Fout bij ophalen status: ' + err;
-      } finally {
+        status.textContent = `Controleren: 0/${total} klaar (max ${maxParallel} tegelijk)...`;
+      });
+
+      source.addEventListener('node', (e) => {
+        const payload = JSON.parse(e.data);
+        done++;
+        const tr = document.getElementById(`node-row-${payload.index}`);
+        if (tr) {
+          renderNodeRow(tr, payload.status);
+        }
+        status.textContent = `Controleren: ${done}/${total} klaar (max ${maxParallel} tegelijk)...`;
+      });
+
+      source.addEventListener('done', (e) => {
+        const info = JSON.parse(e.data);
+        source.close();
         btn.disabled = false;
-      }
+        status.textContent = `Laatst gecontroleerd: ${new Date().toLocaleTimeString('nl-NL')} (${done}/${total} in ${formatDuration(info.total_ms)})`;
+      });
+
+      source.onerror = () => {
+        source.close();
+        btn.disabled = false;
+        status.textContent = 'Fout bij streamen van status (verbinding verbroken).';
+      };
     }
 
     async function runTemplate(id, name) {

@@ -79,19 +79,41 @@ func main() {
 	}
 }
 
-// runHealthCheck checks every node in inventory via sshConn and prints the
-// collected status rows as an aligned terminal table.
+// runHealthCheck checks every node in inventory concurrently via sshConn, prints
+// each node as soon as it finishes for live progress, and then prints the final
+// ordered status table with per-node and total durations.
 func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
-	fmt.Println("\nCluster controleren...")
+	total := len(inventory.Nodes)
+	fmt.Printf("\nCluster controleren (%d nodes, max %d tegelijk)...\n\n", total, checker.DefaultMaxParallel)
 
+	started := time.Now()
+	done := 0
+	statuses := checker.CheckAllNodesStream(
+		context.Background(),
+		inventory.Nodes,
+		settings.SSH.Port,
+		sshConn,
+		checker.DefaultMaxParallel,
+		func(_ int, st models.NodeStatus) {
+			done++
+			state := "ONLINE"
+			if !st.Online {
+				state = "OFFLINE (" + st.ErrorMsg + ")"
+			}
+			fmt.Printf("  [%d/%d] %s (%s) %s - %s\n",
+				done, total, st.Name, st.Host, state, formatDurationMs(st.DurationMs))
+		},
+	)
+
+	fmt.Printf("\nOverzicht (totaal: %s):\n", formatDurationMs(time.Since(started).Milliseconds()))
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT")
-	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------")
+	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT\tDUUR")
+	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------\t----")
 
-	statuses := checker.CheckAllNodes(context.Background(), inventory.Nodes, settings.SSH.Port, sshConn, checker.DefaultMaxParallel)
 	for _, st := range statuses {
+		durTxt := formatDurationMs(st.DurationMs)
 		if !st.Online {
-			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\n", st.Name, st.Host, st.ErrorMsg)
+			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\t\t\t\t\t\t\t%s\n", st.Name, st.Host, st.ErrorMsg, durTxt)
 			continue
 		}
 		rebootTxt := "Nee"
@@ -102,11 +124,16 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 		if !st.CgroupOK {
 			cgroupTxt = "ONTBREEKT!"
 		}
-		fmt.Fprintf(w, "%s\t%s\tOnline\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			st.Name, st.Host, st.OSVersion, st.OSUpdates, st.EEPROMStatus, st.K3sVersion, st.DiskUsage, cgroupTxt, rebootTxt)
+		fmt.Fprintf(w, "%s\t%s\tOnline\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			st.Name, st.Host, st.OSVersion, st.OSUpdates, st.EEPROMStatus, st.K3sVersion, st.DiskUsage, cgroupTxt, rebootTxt, durTxt)
 	}
 
 	w.Flush()
+}
+
+// formatDurationMs formats a duration in milliseconds as a concise seconds string (e.g. "1.2s").
+func formatDurationMs(ms int64) string {
+	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
 }
 
 // runTemplate looks up the allowlisted template by id, initializes a timestamped

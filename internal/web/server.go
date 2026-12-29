@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"ProjectStardust/internal/checker"
 	"ProjectStardust/internal/logger"
@@ -40,18 +41,24 @@ type templateInfo struct {
 	ControlPlaneParallel int    `json:"control_plane_parallel"` // Max concurrent control-plane nodes.
 }
 
-// Start registers all HTTP routes and listens on addr until the process exits
-// or the server returns an error.
-func (s *Server) Start(addr string) error {
+// routes builds the HTTP router for the dashboard and API endpoints.
+// Extracting route registration lets unit tests exercise handlers via httptest.
+func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/api/check", s.handleCheck)
+	mux.HandleFunc("/api/check/stream", s.handleCheckStream)
 	mux.HandleFunc("/api/templates", s.handleTemplates)
 	mux.HandleFunc("/api/run", s.handleRun)
+	return mux
+}
 
+// Start registers all HTTP routes and listens on addr until the process exits
+// or the server returns an error.
+func (s *Server) Start(addr string) error {
 	fmt.Printf("\nWeb UI gestart op http://%s\n", addr)
 	fmt.Println("Druk op Ctrl+C in de terminal om te stoppen.")
-	return http.ListenAndServe(addr, mux)
+	return http.ListenAndServe(addr, s.routes())
 }
 
 // handleIndex serves the embedded index.html page as UTF-8 HTML.
@@ -66,6 +73,70 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	results := checker.CheckAllNodes(r.Context(), s.Inventory.Nodes, s.Settings.SSH.Port, s.SSH, checker.DefaultMaxParallel)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(results)
+}
+
+// writeSSE writes a single Server-Sent Event frame and flushes it immediately.
+func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+	flusher.Flush()
+}
+
+// handleCheckStream streams health check results over Server-Sent Events (SSE)
+// as each node completes, so the Web UI updates rows live instead of waiting
+// for the slowest node.
+//
+// Events emitted:
+//   - "start": {"total": N, "max_parallel": M, "nodes": [{"name": ..., "host": ...}]}
+//   - "node":  {"index": i, "status": <models.NodeStatus>} (in completion order)
+//   - "done":  {"total_ms": D}
+func (s *Server) handleCheckStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "Streaming wordt niet ondersteund", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	type nodeSummary struct {
+		Name string `json:"name"`
+		Host string `json:"host"`
+	}
+	summaries := make([]nodeSummary, len(s.Inventory.Nodes))
+	for i, n := range s.Inventory.Nodes {
+		summaries[i] = nodeSummary{Name: n.Name, Host: n.Host}
+	}
+
+	started := time.Now()
+	writeSSE(w, flusher, "start", map[string]any{
+		"total":        len(s.Inventory.Nodes),
+		"max_parallel": checker.DefaultMaxParallel,
+		"nodes":        summaries,
+	})
+
+	checker.CheckAllNodesStream(
+		r.Context(),
+		s.Inventory.Nodes,
+		s.Settings.SSH.Port,
+		s.SSH,
+		checker.DefaultMaxParallel,
+		func(index int, st models.NodeStatus) {
+			writeSSE(w, flusher, "node", map[string]any{
+				"index":  index,
+				"status": st,
+			})
+		},
+	)
+
+	writeSSE(w, flusher, "done", map[string]any{
+		"total_ms": time.Since(started).Milliseconds(),
+	})
 }
 
 // handleTemplates returns metadata for all compiled-in templates from the

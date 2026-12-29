@@ -50,6 +50,7 @@ type NodeStatus struct {
 	CgroupOK      bool
 	Temp          string
 	Uptime        string
+	DurationMs    int64 // Total wall-clock duration of the check in milliseconds.
 	ErrorMsg      string
 }
 

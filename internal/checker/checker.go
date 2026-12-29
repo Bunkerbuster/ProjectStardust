@@ -4,25 +4,21 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/pool"
 	"ProjectStardust/internal/sshclient"
 )
 
-// DefaultMaxParallel is the default upper bound on concurrent node health checks.
-const DefaultMaxParallel = 10
+// DefaultMaxParallel is the default upper bound on concurrent node health checks
+// (batches of 5 nodes at a time).
+const DefaultMaxParallel = 5
 
 // CheckAllNodes runs CheckNode across all nodes concurrently using a bounded worker
 // pool and returns the statuses in the exact same order as nodes.
 //
-// Input:
-//   - ctx: cancellation context; if canceled, pending nodes are marked offline with ctx.Err().
-//   - nodes: slice of cluster nodes to inspect.
-//   - port: SSH port used for all nodes.
-//   - conn: shared sshclient.Connector (safe for concurrent use).
-//   - maxParallel: maximum simultaneous checks; values <= 0 default to 1 (sequential).
-//
+// Input: context, node slice, SSH port, shared Connector, and maxParallel (<= 0 defaults to 1).
 // Output: a slice of models.NodeStatus aligned 1-to-1 with nodes.
 func CheckAllNodes(
 	ctx context.Context,
@@ -31,13 +27,38 @@ func CheckAllNodes(
 	conn sshclient.Connector,
 	maxParallel int,
 ) []models.NodeStatus {
+	return CheckAllNodesStream(ctx, nodes, port, conn, maxParallel, nil)
+}
+
+// CheckAllNodesStream runs CheckNode across all nodes concurrently and invokes
+// onResult(index, status) as soon as each node finishes (in completion order).
+// Calls to onResult are serialized by pool.MapWithCallback so callers may safely
+// print to stdout or flush an HTTP stream without extra locking.
+//
+// Input:
+//   - ctx: cancellation context; if canceled, pending nodes are marked offline with ctx.Err().
+//   - nodes: slice of cluster nodes to inspect.
+//   - port: SSH port used for all nodes.
+//   - conn: shared sshclient.Connector (safe for concurrent use).
+//   - maxParallel: maximum simultaneous checks; values <= 0 default to 1 (sequential).
+//   - onResult: optional callback invoked once per completed node (may be nil).
+//
+// Output: a slice of models.NodeStatus aligned 1-to-1 with nodes.
+func CheckAllNodesStream(
+	ctx context.Context,
+	nodes []models.Node,
+	port int,
+	conn sshclient.Connector,
+	maxParallel int,
+	onResult func(index int, status models.NodeStatus),
+) []models.NodeStatus {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	results := pool.Map(ctx, nodes, maxParallel, func(_ context.Context, node models.Node) models.NodeStatus {
+	results := pool.MapWithCallback(ctx, nodes, maxParallel, func(_ context.Context, node models.Node) models.NodeStatus {
 		return CheckNode(node, port, conn)
-	})
+	}, onResult)
 
 	// Populate identity and reason for any nodes skipped due to context cancellation.
 	if err := ctx.Err(); err != nil {
@@ -65,6 +86,7 @@ func CheckAllNodes(
 // temperature, and uptime fields. Individual command errors are reported as "?" rather
 // than aborting the entire node check.
 func CheckNode(node models.Node, port int, conn sshclient.Connector) models.NodeStatus {
+	started := time.Now()
 	status := models.NodeStatus{
 		Name: node.Name,
 		Host: node.Host,
@@ -76,6 +98,7 @@ func CheckNode(node models.Node, port int, conn sshclient.Connector) models.Node
 	if err != nil {
 		status.Online = false
 		status.ErrorMsg = err.Error() // <-- Toont nu de exacte reden
+		status.DurationMs = time.Since(started).Milliseconds()
 		return status
 	}
 	defer sess.Close()
@@ -117,6 +140,7 @@ func CheckNode(node models.Node, port int, conn sshclient.Connector) models.Node
 	// 9. Uptime
 	status.Uptime = run(sess, `uptime -p`)
 
+	status.DurationMs = time.Since(started).Milliseconds()
 	return status
 }
 
