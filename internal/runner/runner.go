@@ -65,30 +65,154 @@ func ExecuteTemplateConcurrent(
 	logger.Printf("=== Start template: %s ===", tpl.Name)
 	logger.Printf("Volgorde modus: %s (%d nodes)", tpl.OrderMode, len(sorted))
 
+	runPhase(ctx, tpl, sorted, port, conn, logger, maxParallel)
+
+	logger.Printf("\n=== Template '%s' afgerond ===", tpl.Name)
+}
+
+// ExecuteTemplatePhased runs tpl in role-based phases using the concurrency limits
+// configured on tpl (AgentParallel and ControlPlaneParallel).
+//
+// Phase order:
+//   - models.OrderAgentsFirst: agent nodes first, then control-plane nodes.
+//   - models.OrderControlPlaneFirst: control-plane nodes first, then agent nodes.
+//   - models.OrderInventory (or unknown): all nodes in a single sequential phase.
+//
+// Nodes with any other role are never silently skipped; they run in a final
+// sequential phase ordered by Node.Order.
+//
+// Input: context, template definition, node list, SSH port, Connector, and logger.
+// Output: no return value; progress, per-phase headers, and node outputs are logged.
+func ExecuteTemplatePhased(
+	ctx context.Context,
+	tpl *models.Template,
+	nodes []models.Node,
+	port int,
+	conn sshclient.Connector,
+	logger *log.Logger,
+) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	logger.Printf("=== Start template: %s ===", tpl.Name)
+	logger.Printf("Volgorde modus: %s (%d nodes)", tpl.OrderMode, len(nodes))
+
+	phases := buildPhases(nodes, tpl)
+	for _, p := range phases {
+		if len(p.nodes) == 0 {
+			continue
+		}
+		if ctx.Err() != nil {
+			logger.Printf("Afgebroken vóór fase '%s': %v", p.name, ctx.Err())
+			break
+		}
+		logger.Printf("\n=== Fase: %s (%d nodes, max %d tegelijk) ===", p.name, len(p.nodes), p.maxParallel)
+		runPhase(ctx, tpl, p.nodes, port, conn, logger, p.maxParallel)
+	}
+
+	logger.Printf("\n=== Template '%s' afgerond ===", tpl.Name)
+}
+
+// phase groups a subset of nodes sharing the same role and concurrency limit.
+type phase struct {
+	name        string
+	nodes       []models.Node
+	maxParallel int
+}
+
+// normalizeParallel clamps non-positive concurrency settings to 1 (sequential).
+func normalizeParallel(n int) int {
+	if n <= 0 {
+		return 1
+	}
+	return n
+}
+
+// buildPhases partitions nodes into ordered execution phases according to tpl.OrderMode.
+// Within each phase, nodes are sorted by ascending Node.Order.
+func buildPhases(nodes []models.Node, tpl *models.Template) []phase {
+	if tpl.OrderMode != models.OrderAgentsFirst && tpl.OrderMode != models.OrderControlPlaneFirst {
+		return []phase{{
+			name:        models.OrderInventory,
+			nodes:       sortNodes(nodes, models.OrderInventory),
+			maxParallel: 1,
+		}}
+	}
+
+	var agents, controlPlane, other []models.Node
+	for _, n := range nodes {
+		switch n.Role {
+		case models.RoleAgent:
+			agents = append(agents, n)
+		case models.RoleControlPlane:
+			controlPlane = append(controlPlane, n)
+		default:
+			other = append(other, n)
+		}
+	}
+
+	agentPhase := phase{
+		name:        models.RoleAgent,
+		nodes:       sortNodes(agents, models.OrderInventory),
+		maxParallel: normalizeParallel(tpl.AgentParallel),
+	}
+	cpPhase := phase{
+		name:        models.RoleControlPlane,
+		nodes:       sortNodes(controlPlane, models.OrderInventory),
+		maxParallel: normalizeParallel(tpl.ControlPlaneParallel),
+	}
+
+	var phases []phase
+	if tpl.OrderMode == models.OrderAgentsFirst {
+		phases = []phase{agentPhase, cpPhase}
+	} else {
+		phases = []phase{cpPhase, agentPhase}
+	}
+	if len(other) > 0 {
+		phases = append(phases, phase{
+			name:        "other",
+			nodes:       sortNodes(other, models.OrderInventory),
+			maxParallel: 1,
+		})
+	}
+	return phases
+}
+
+// runPhase executes tpl across nodes either sequentially (live streaming logs)
+// or concurrently using pool.Map with buffered per-node log blocks.
+func runPhase(
+	ctx context.Context,
+	tpl *models.Template,
+	nodes []models.Node,
+	port int,
+	conn sshclient.Connector,
+	logger *log.Logger,
+	maxParallel int,
+) {
 	if maxParallel <= 1 {
-		for _, node := range sorted {
+		for _, node := range nodes {
 			if ctx.Err() != nil {
 				logger.Printf("Afgebroken vóór %s: %v", node.Name, ctx.Err())
 				break
 			}
 			runNode(tpl, node, port, conn, logger)
 		}
-	} else {
-		blocks := pool.Map(ctx, sorted, maxParallel, func(_ context.Context, node models.Node) string {
-			return runNodeBuffered(tpl, node, port, conn)
-		})
-		for i, block := range blocks {
-			if block == "" {
-				if ctx.Err() != nil {
-					logger.Printf("Overgeslagen (%s): %v", sorted[i].Name, ctx.Err())
-				}
-				continue
-			}
-			logger.Print(block)
-		}
+		return
 	}
 
-	logger.Printf("\n=== Template '%s' afgerond ===", tpl.Name)
+	blocks := pool.Map(ctx, nodes, maxParallel, func(_ context.Context, node models.Node) string {
+		return runNodeBuffered(tpl, node, port, conn)
+	})
+	for i, block := range blocks {
+		if block == "" {
+			if ctx.Err() != nil {
+				logger.Printf("Overgeslagen (%s): %v", nodes[i].Name, ctx.Err())
+			}
+			continue
+		}
+		logger.Print(block)
+	}
 }
 
 // runNodeBuffered runs runNode against an isolated in-memory buffer so concurrent
@@ -148,21 +272,29 @@ func runNode(
 	logger.Printf("--- Klaar met %s ---", node.Name)
 }
 
-// sortNodes returns a copy of nodes ordered by mode ("workers_first",
-// "masters_first", or fallback to ascending Order).
-// Note: currently checks "worker"/"master" roles; align with "agent"/"control-plane"
-// when templates and sorting are revisited.
+// sortNodes returns a copy of nodes ordered by mode (models.OrderAgentsFirst,
+// models.OrderControlPlaneFirst, or fallback to ascending Node.Order).
+// The input slice is never mutated.
 func sortNodes(nodes []models.Node, mode string) []models.Node {
-	// Kopie maken zodat de originele slice niet verandert
 	result := make([]models.Node, len(nodes))
 	copy(result, nodes)
 
 	sort.SliceStable(result, func(i, j int) bool {
-		if mode == "workers_first" && result[i].Role != result[j].Role {
-			return result[i].Role == "worker"
+		if mode == models.OrderAgentsFirst && result[i].Role != result[j].Role {
+			if result[i].Role == models.RoleAgent {
+				return true
+			}
+			if result[j].Role == models.RoleAgent {
+				return false
+			}
 		}
-		if mode == "masters_first" && result[i].Role != result[j].Role {
-			return result[i].Role == "master"
+		if mode == models.OrderControlPlaneFirst && result[i].Role != result[j].Role {
+			if result[i].Role == models.RoleControlPlane {
+				return true
+			}
+			if result[j].Role == models.RoleControlPlane {
+				return false
+			}
 		}
 		return result[i].Order < result[j].Order
 	})

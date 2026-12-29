@@ -16,6 +16,7 @@ import (
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/runner"
 	"ProjectStardust/internal/sshclient"
+	"ProjectStardust/internal/templates"
 	"ProjectStardust/internal/web"
 )
 
@@ -58,11 +59,11 @@ func main() {
 	case "1":
 		runHealthCheck(inventory, settings, sshConn)
 	case "2":
-		runTemplate("templates/os_update.json", inventory, settings, sshConn)
+		runTemplate(templates.IDOSUpdate, inventory, settings, sshConn)
 	case "3":
-		runTemplate("templates/eeprom_update.json", inventory, settings, sshConn)
+		runTemplate(templates.IDEEPROMUpdate, inventory, settings, sshConn)
 	case "4":
-		runTemplate("templates/k3s_update.json", inventory, settings, sshConn)
+		runTemplate(templates.IDK3sUpdate, inventory, settings, sshConn)
 	case "5":
 		srv := &web.Server{
 			Settings:  settings,
@@ -108,12 +109,12 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 	w.Flush()
 }
 
-// runTemplate loads the JSON template at path, initializes a timestamped log
-// file in logs/, and executes the template across all nodes using sshConn.
-func runTemplate(path string, inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
-	tpl, err := loader.LoadTemplate(path)
-	if err != nil {
-		log.Fatalf("Fout bij laden template %s: %v", path, err)
+// runTemplate looks up the allowlisted template by id, initializes a timestamped
+// log file in logs/, and executes the template in role-based phases using sshConn.
+func runTemplate(id string, inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
+	tpl, ok := templates.Get(id)
+	if !ok {
+		log.Fatalf("Onbekend template ID: %s", id)
 	}
 
 	appLog, logFile, err := logger.Init("logs", strings.ReplaceAll(strings.ToLower(tpl.Name), " ", "_"))
@@ -122,5 +123,5 @@ func runTemplate(path string, inventory *models.Inventory, settings *models.Sett
 	}
 	defer logFile.Close()
 
-	runner.ExecuteTemplate(tpl, inventory.Nodes, settings.SSH.Port, sshConn, appLog)
+	runner.ExecuteTemplatePhased(context.Background(), &tpl, inventory.Nodes, settings.SSH.Port, sshConn, appLog)
 }

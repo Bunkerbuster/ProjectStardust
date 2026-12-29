@@ -9,15 +9,14 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"ProjectStardust/internal/checker"
-	"ProjectStardust/internal/loader"
 	"ProjectStardust/internal/logger"
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/runner"
 	"ProjectStardust/internal/sshclient"
+	"ProjectStardust/internal/templates"
 )
 
 //go:embed index.html
@@ -33,9 +32,12 @@ type Server struct {
 
 // templateInfo is the JSON DTO returned by GET /api/templates for the UI buttons.
 type templateInfo struct {
-	File        string `json:"file"`        // Filename inside templates/.
-	Name        string `json:"name"`        // Display name shown on the button.
-	Description string `json:"description"` // Tooltip description for the UI.
+	ID                   string `json:"id"`                     // Allowlisted template identifier.
+	Name                 string `json:"name"`                   // Display name shown on the button.
+	Description          string `json:"description"`            // Tooltip description for the UI.
+	OrderMode            string `json:"order_mode"`             // Phase order mode.
+	AgentParallel        int    `json:"agent_parallel"`         // Max concurrent agent nodes.
+	ControlPlaneParallel int    `json:"control_plane_parallel"` // Max concurrent control-plane nodes.
 }
 
 // Start registers all HTTP routes and listens on addr until the process exits
@@ -66,29 +68,19 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(results)
 }
 
-// handleTemplates reads all valid *.json files in templates/ and returns their
-// metadata as a JSON array of templateInfo objects.
+// handleTemplates returns metadata for all compiled-in templates from the
+// templates registry as a JSON array of templateInfo objects.
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
-	entries, err := os.ReadDir("templates")
-	if err != nil {
-		http.Error(w, "Kan templates map niet lezen: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	var list []templateInfo
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join("templates", entry.Name())
-		tpl, err := loader.LoadTemplate(path)
-		if err != nil {
-			continue
-		}
+	registered := templates.List()
+	list := make([]templateInfo, 0, len(registered))
+	for _, tpl := range registered {
 		list = append(list, templateInfo{
-			File:        entry.Name(),
-			Name:        tpl.Name,
-			Description: tpl.Description,
+			ID:                   tpl.ID,
+			Name:                 tpl.Name,
+			Description:          tpl.Description,
+			OrderMode:            tpl.OrderMode,
+			AgentParallel:        tpl.AgentParallel,
+			ControlPlaneParallel: tpl.ControlPlaneParallel,
 		})
 	}
 
@@ -96,9 +88,10 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(list)
 }
 
-// handleRun accepts POST {"file":"<name>.json"}, executes that template from
-// templates/ across Inventory, logs to stdout + log file + response buffer, and
-// returns JSON {"output":"..."}. Only base filenames within templates/ are allowed.
+// handleRun accepts POST {"id":"<template-id>"}, validates the ID against the
+// compiled-in templates registry (allowlist), runs the template in role-based
+// phases across Inventory, logs to stdout + log file + response buffer, and
+// returns JSON {"output":"..."}.
 func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Alleen POST toegestaan", http.StatusMethodNotAllowed)
@@ -106,20 +99,16 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		File string `json:"file"`
+		ID string `json:"id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Ongeldig verzoek", http.StatusBadRequest)
 		return
 	}
 
-	// Veiligheidscheck: alleen bestandsnamen binnen templates/ toestaan
-	cleanName := filepath.Base(req.File)
-	path := filepath.Join("templates", cleanName)
-
-	tpl, err := loader.LoadTemplate(path)
-	if err != nil {
-		http.Error(w, "Kan template niet laden: "+err.Error(), http.StatusBadRequest)
+	tpl, ok := templates.Get(req.ID)
+	if !ok {
+		http.Error(w, "Onbekend template ID", http.StatusBadRequest)
 		return
 	}
 
@@ -136,7 +125,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	multiWriter := io.MultiWriter(os.Stdout, logFile, &buf)
 	webLog := log.New(multiWriter, "", log.Ldate|log.Ltime)
 
-	runner.ExecuteTemplate(tpl, s.Inventory.Nodes, s.Settings.SSH.Port, s.SSH, webLog)
+	runner.ExecuteTemplatePhased(r.Context(), &tpl, s.Inventory.Nodes, s.Settings.SSH.Port, s.SSH, webLog)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{

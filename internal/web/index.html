@@ -112,7 +112,7 @@
       container.innerHTML = '';
 
       if (!list || list.length === 0) {
-        container.textContent = 'Geen JSON templates gevonden in de map templates/.';
+        container.textContent = 'Geen templates beschikbaar.';
         return;
       }
 
@@ -121,7 +121,7 @@
         btn.className = 'tpl';
         btn.textContent = tpl.name;
         btn.title = tpl.description;
-        btn.onclick = () => runTemplate(tpl.file, tpl.name);
+        btn.onclick = () => runTemplate(tpl.id, tpl.name);
         container.appendChild(btn);
       });
     }
@@ -191,7 +191,7 @@
       }
     }
 
-    async function runTemplate(file, name) {
+    async function runTemplate(id, name) {
       if (!confirm(`Weet je zeker dat je "${name}" wilt uitvoeren op je cluster?`)) return;
 
       const logEl = document.getElementById('logOutput');
@@ -205,7 +205,7 @@
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ file })
+          body: JSON.stringify({ id })
         });
         const data = await res.json();
         logEl.textContent = data.output;

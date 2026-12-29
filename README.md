@@ -35,14 +35,14 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
 │   └── settings.cfg     # Local SSH settings (gitignored)
 ├── internal/
 │   ├── checker/         # Per-node and concurrent health checks + unit tests
-│   ├── loader/          # Loaders for settings, inventory, and templates
+│   ├── loader/          # Loaders for settings and inventory
 │   ├── logger/          # File + console logger
-│   ├── models/          # Shared Go structs
+│   ├── models/          # Shared Go structs and role/order constants
 │   ├── pool/            # Generic bounded worker pool + unit tests (see README inside)
-│   ├── runner/          # Sequential & concurrent template runner + unit tests
+│   ├── runner/          # Sequential, concurrent & phased template runner + unit tests
 │   ├── sshclient/       # Centralized SSH connector behind interfaces (see README inside)
+│   ├── templates/       # Compiled-in Go template registry (allowlist) + unit tests (see README inside)
 │   └── web/             # Local HTTP server and embedded HTML UI
-├── templates/           # JSON maintenance templates
 └── main.go              # CLI entrypoint
 ```
 
@@ -101,7 +101,7 @@ You will see an interactive menu:
 ```
 
 - **Option `1`:** Connects concurrently (up to `checker.DefaultMaxParallel` = 10 at a time) to every node in `inventory.json` and prints a status table in node order.
-- **Options `2`–`4`:** Runs the matching template from `templates/` and writes output to both the terminal and `logs/<template>_YYYY-MM-DD_HH-MM-SS.log`.
+- **Options `2`–`4`:** Runs the matching compiled-in template from `internal/templates/` in role-based phases (e.g., agents in batches of 3, control-plane nodes 1 at a time) and writes output to both the terminal and `logs/<template>_YYYY-MM-DD_HH-MM-SS.log`.
 - **Option `5`:** Starts the local Web UI. Open `http://127.0.0.1:8080` in your browser to run health checks and templates. Press `Ctrl+C` in the terminal to stop the server.
 - **Option `0`:** Exit.
 
@@ -128,9 +128,9 @@ Tests for `checker` and `runner` use fake implementations of `sshclient.Connecto
 ## Roadmap
 
 - [x] Centralized, reusable `sshclient` (behind interfaces for easy mocking)
-- [x] Bounded concurrency worker pool (`internal/pool`) wired into health checks (`checker.CheckAllNodes`) and available in `runner.ExecuteTemplateConcurrent`
-- [x] Unit tests for `sshclient`, `pool`, `checker`, and `runner` (`go test ./...`)
-- [ ] *Later:* templates (e.g., Go registry instead of JSON files), aligning role sorting (`control-plane` / `agent`), and phased concurrent updates
+- [x] Bounded concurrency worker pool (`internal/pool`) wired into health checks (`checker.CheckAllNodes`) and phased template execution (`runner.ExecuteTemplatePhased`)
+- [x] Compiled-in Go template registry (`internal/templates`, allowlist pattern) and role sorting fix (`control-plane` / `agent`)
+- [x] Unit tests for `sshclient`, `pool`, `templates`, `checker`, and `runner` (`go test ./...`)
 - [ ] *Later:* node selection checkboxes, quick/full health checks, background polling, and node detail page
 - [ ] *Later:* dedicated K8s/Trino console via `P01`
 
