@@ -355,3 +355,65 @@ func TestHandleRunStreamEmitsLiveLogEvents(t *testing.T) {
 		t.Errorf("visited = %v, want [192.168.1.11:22]", conn.visited)
 	}
 }
+
+// TestHandleNodePageAndDetails verifies allowlist checks and responses for
+// GET /node/{name} and GET /api/node/details?name={name}.
+// Expected: known node serves HTTP 200 HTML page and JSON details; unknown or
+// missing node names return 404 (page) and 400 (API).
+func TestHandleNodePageAndDetails(t *testing.T) {
+	settings := &models.Settings{}
+	settings.SSH.Port = 22
+	conn := &fakeConnector{}
+
+	srv := &Server{
+		Settings: settings,
+		Inventory: &models.Inventory{
+			Nodes: []models.Node{
+				{Name: "P01", Host: "192.168.1.10", Role: models.RoleControlPlane},
+				{Name: "P07", Host: "192.168.1.17", Role: models.RoleAgent},
+			},
+		},
+		SSH: conn,
+	}
+
+	// Detail HTML page for known node -> 200
+	pageReq := httptest.NewRequest(http.MethodGet, "/node/P07", nil)
+	pageRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(pageRec, pageReq)
+	if pageRec.Code != http.StatusOK || !strings.Contains(pageRec.Body.String(), "Node Details") {
+		t.Errorf("GET /node/P07 status=%d", pageRec.Code)
+	}
+
+	// Detail HTML page for unknown node -> 404
+	badPageReq := httptest.NewRequest(http.MethodGet, "/node/P99", nil)
+	badPageRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(badPageRec, badPageReq)
+	if badPageRec.Code != http.StatusNotFound {
+		t.Errorf("GET /node/P99 status=%d, want 404", badPageRec.Code)
+	}
+
+	// Details API missing/unknown -> 400
+	for _, target := range []string{"/api/node/details", "/api/node/details?name=P99"} {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		w := httptest.NewRecorder()
+		srv.routes().ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("GET %s status=%d, want 400", target, w.Code)
+		}
+	}
+
+	// Details API valid node -> 200 JSON NodeDetails
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/node/details?name=P07", nil)
+	apiRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/node/details?name=P07 status=%d", apiRec.Code)
+	}
+	var got models.NodeDetails
+	if err := json.Unmarshal(apiRec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal NodeDetails: %v", err)
+	}
+	if got.Name != "P07" || !got.Online || got.CheckedAt.IsZero() {
+		t.Errorf("unexpected NodeDetails: %+v", got)
+	}
+}

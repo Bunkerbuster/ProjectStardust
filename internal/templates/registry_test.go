@@ -51,12 +51,12 @@ func TestListReturnsValidTemplates(t *testing.T) {
 
 // TestGetAllowlistAndImmutability verifies that Get resolves known IDs, rejects
 // unknown or path-traversal IDs, and returns copies that cannot mutate the registry.
-// Input: known IDs ("os_update", "eeprom_update", "k3s_update"), invalid IDs
+// Input: known IDs ("os_update", "eeprom_update", "k3s_update", "reboot"), invalid IDs
 // ("", "unknown", "../os_update", "os_update.json"), and a mutation on a returned step.
 // Expected: known IDs succeed, invalid IDs return (zero, false), and mutating a
 // returned template's Steps does not affect subsequent Get calls.
 func TestGetAllowlistAndImmutability(t *testing.T) {
-	for _, id := range []string{IDOSUpdate, IDEEPROMUpdate, IDK3sUpdate} {
+	for _, id := range []string{IDOSUpdate, IDEEPROMUpdate, IDK3sUpdate, IDReboot} {
 		tpl, ok := Get(id)
 		if !ok {
 			t.Fatalf("expected Get(%q) to succeed", id)

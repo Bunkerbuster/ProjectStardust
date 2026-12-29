@@ -57,6 +57,33 @@ type NodeStatus struct {
 	ErrorMsg      string
 }
 
+// NodeDetails holds extended diagnostic information displayed on a node's
+// dedicated detail page (/node/{name}).
+type NodeDetails struct {
+	Name           string    `json:"name"`
+	Host           string    `json:"host"`
+	Role           string    `json:"role"`
+	Hostname       string    `json:"hostname,omitempty"`
+	Online         bool      `json:"online"`
+	ErrorMsg       string    `json:"error_msg,omitempty"`
+	CheckedAt      time.Time `json:"checked_at"`
+	DurationMs     int64     `json:"duration_ms"`
+	Kernel         string    `json:"kernel"`
+	Arch           string    `json:"arch"`
+	MemoryUsage    string    `json:"memory_usage"`
+	LoadAvg        string    `json:"load_avg"`
+	Disks          string    `json:"disks"`
+	UpgradableList string    `json:"upgradable_list"`
+	EEPROMDetails  string    `json:"eeprom_details"`
+	K3sService     string    `json:"k3s_service"`
+	K3sNodeInfo    string    `json:"k3s_node_info"`
+	K3sLabels      string    `json:"k3s_labels"`
+	K3sPods        string    `json:"k3s_pods"`
+	Containers     string    `json:"containers"`
+	K3sSource      string    `json:"k3s_source,omitempty"`
+	K3sError       string    `json:"k3s_error,omitempty"`
+}
+
 // Template defines an allowlisted maintenance workflow compiled into the binary.
 type Template struct {
 	ID                   string `json:"id"`                     // Stable lookup identifier (allowlist key).

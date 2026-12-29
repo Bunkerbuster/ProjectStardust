@@ -25,6 +25,7 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
   - Loads the latest cached status snapshot immediately on open (`GET /api/status`), refreshed automatically in the background every 5 minutes (`internal/statuscache/`)
   - Node selection checkboxes (all, agents only, control-plane only, or individual nodes) validated server-side against `inventory.json`
   - Live-streaming health check table via SSE (`/api/check/stream`, including temperature, uptime, duration, and per-node last-checked timestamp; existing rows stay visible and update in place when refreshing)
+  - Clickable per-node detail pages (`/node/{name}`, backed by `GET /api/node/details`) showing kernel, arch, memory, load, disks, pending/kept-back OS updates, full EEPROM output, K3s service status, node info & labels, pods across all namespaces (queried via control-plane), and local containers (`crictl ps -a`)
   - One-click phased template execution targeted at the selected nodes with live-streaming log output in the browser (`POST /api/run/stream`)
 - **Logging** (`internal/logger/`): writes template runs to both stdout and a timestamped log file in `logs/`
 
@@ -137,8 +138,9 @@ Tests for `checker` and `runner` use fake implementations of `sshclient.Connecto
 - [x] Unit tests for `sshclient`, `pool`, `templates`, `statuscache`, `checker`, `runner`, and `web` (`go test ./...`)
 - [x] Live streaming health check results (CLI progress + Web UI SSE `/api/check/stream`) with per-node duration (`DefaultMaxParallel = 5`)
 - [x] Node selection checkboxes in the Web UI (`GET /api/nodes` + server-side allowlist validation for checks and templates)
+- [x] Node detail page (`/node/{name}` + `GET /api/node/details`) with OS, storage, kept-back updates, EEPROM, K3s node/labels/pods, and container diagnostics
 - [ ] *Later:* translate remaining Dutch strings in `checker`, `runner`, `templates`, and `main` to English
-- [ ] *Later:* quick/full 2-stage health checks and node detail page
+- [ ] *Later:* quick/full 2-stage health checks
 - [ ] *Later:* dedicated K8s/Trino console via `P01`
 
 ## License

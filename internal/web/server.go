@@ -26,6 +26,9 @@ import (
 //go:embed index.html
 var indexHTML []byte
 
+//go:embed node.html
+var nodeHTML []byte
+
 // Server exposes the local HTTP dashboard and JSON API for health checks and
 // template execution. It delegates all SSH operations to the injected Connector.
 type Server struct {
@@ -123,7 +126,9 @@ func parseNodesQuery(raw string) []string {
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/node/", s.handleNodePage)
 	mux.HandleFunc("/api/nodes", s.handleNodes)
+	mux.HandleFunc("/api/node/details", s.handleNodeDetails)
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/check", s.handleCheck)
 	mux.HandleFunc("/api/check/stream", s.handleCheckStream)
@@ -131,6 +136,63 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("/api/run", s.handleRun)
 	mux.HandleFunc("/api/run/stream", s.handleRunStream)
 	return mux
+}
+
+// findNode looks up a node by exact name in s.Inventory.Nodes.
+func (s *Server) findNode(name string) (models.Node, bool) {
+	for _, n := range s.Inventory.Nodes {
+		if n.Name == name {
+			return n, true
+		}
+	}
+	return models.Node{}, false
+}
+
+// findControlPlane returns a pointer to the first control-plane node in Inventory,
+// or nil if none is configured.
+func (s *Server) findControlPlane() *models.Node {
+	for i := range s.Inventory.Nodes {
+		if s.Inventory.Nodes[i].Role == models.RoleControlPlane {
+			return &s.Inventory.Nodes[i]
+		}
+	}
+	return nil
+}
+
+// handleNodePage serves the embedded node.html detail page for /node/{name}.
+// Returns HTTP 404 when the requested node name is not in Inventory.
+func (s *Server) handleNodePage(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/node/")
+	if name == "" || strings.Contains(name, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	if _, ok := s.findNode(name); !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(nodeHTML)
+}
+
+// handleNodeDetails runs checker.CheckNodeDetails for the requested node
+// (?name=P07) and returns extended OS, storage, apt, EEPROM, container, and K3s
+// diagnostics as JSON. Returns HTTP 400 when name is missing or unknown.
+func (s *Server) handleNodeDetails(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		http.Error(w, "missing node name", http.StatusBadRequest)
+		return
+	}
+	node, ok := s.findNode(name)
+	if !ok {
+		http.Error(w, "unknown node: "+name, http.StatusBadRequest)
+		return
+	}
+
+	details := checker.CheckNodeDetails(node, s.findControlPlane(), s.Settings.SSH.Port, s.SSH)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(details)
 }
 
 // handleStatus returns the latest cached Snapshot immediately without making any

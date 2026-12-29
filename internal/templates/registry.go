@@ -7,6 +7,7 @@ const (
 	IDOSUpdate     = "os_update"
 	IDEEPROMUpdate = "eeprom_update"
 	IDK3sUpdate    = "k3s_update"
+	IDReboot       = "reboot"
 )
 
 // registry holds all compiled-in maintenance templates in deterministic display order.
@@ -49,7 +50,9 @@ var registry = []models.Template{
 		Steps: []models.Step{
 			{
 				Name:    "EEPROM status controleren",
-				Command: "sudo rpi-eeprom-update",
+				// rpi-eeprom-update exits with status 1 when an update IS available;
+				// append "|| true" so the runner continues to step 2 instead of aborting.
+				Command: "sudo rpi-eeprom-update || true",
 			},
 			{
 				Name:    "EEPROM update klaarzetten",
@@ -68,6 +71,20 @@ var registry = []models.Template{
 			{
 				Name:    "Huidige k3s versie",
 				Command: "k3s --version | head -n 1",
+			},
+		},
+	},
+	{
+		ID:                   IDReboot,
+		Name:                 "Reboot Nodes",
+		Description:          "Schedules a graceful reboot (2s delay) on the selected nodes. Runs sequentially (agents first, then control-plane) to keep the cluster safe.",
+		OrderMode:            models.OrderAgentsFirst,
+		AgentParallel:        1, // Sequential so workloads can settle and logs stream live.
+		ControlPlaneParallel: 1, // Keep control-plane sequential to protect K3s quorum.
+		Steps: []models.Step{
+			{
+				Name:    "Schedule reboot",
+				Command: "sudo systemd-run --on-active=2s systemctl reboot && echo 'Reboot scheduled in 2s'",
 			},
 		},
 	},

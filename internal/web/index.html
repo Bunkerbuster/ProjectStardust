@@ -35,6 +35,8 @@
     button:disabled { background: #475569; cursor: wait; }
     button.tpl { background: #0f766e; }
     button.tpl:hover { background: #0d9488; }
+    button.tpl.danger { background: #b91c1c; }
+    button.tpl.danger:hover { background: #991b1b; }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -92,6 +94,8 @@
     button.mini:hover { background: #475569; }
     tr.refreshing { opacity: 0.65; }
     .checked-time { color: #94a3b8; white-space: nowrap; }
+    a.node-link { color: #60a5fa; text-decoration: none; }
+    a.node-link:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -226,7 +230,7 @@
 
       list.forEach(tpl => {
         const btn = document.createElement('button');
-        btn.className = 'tpl';
+        btn.className = tpl.id === 'reboot' ? 'tpl danger' : 'tpl';
         btn.textContent = tpl.name;
         btn.title = tpl.description;
         btn.onclick = () => runTemplate(tpl.id, tpl.name);
@@ -253,9 +257,10 @@
       tr.classList.remove('refreshing');
       tr.title = '';
 
+      const nameLink = `<a class="node-link" href="/node/${encodeURIComponent(n.Name)}" title="Open detail page for ${n.Name}">${n.Name}</a>`;
       if (!n.Online) {
         tr.innerHTML = `
-          <td><strong>${n.Name}</strong></td>
+          <td><strong>${nameLink}</strong></td>
           <td>${n.Host}</td>
           <td class="err">OFFLINE</td>
           <td colspan="9" class="err">${n.ErrorMsg}</td>
@@ -279,7 +284,7 @@
       }
 
       tr.innerHTML = `
-        <td><strong>${n.Name}</strong></td>
+        <td><strong>${nameLink}</strong></td>
         <td>${n.Host}</td>
         <td class="ok">Online</td>
         <td>${n.OSVersion}</td>

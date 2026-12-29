@@ -15,6 +15,7 @@ Compiled-in maintenance template registry (allowlist pattern).
 | `os_update` | `agents_first` | 3 | 1 |
 | `eeprom_update` | `agents_first` | 3 | 1 |
 | `k3s_update` | `control_plane_first` | 1 | 1 |
+| `reboot` | `agents_first` | 1 | 1 |
 
 To add a new template, define a new `ID*` constant and append a `models.Template` entry to `registry` in `registry.go`.
 
