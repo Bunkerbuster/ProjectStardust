@@ -7,7 +7,7 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
 
 
 
-[<img alt="alt_text"  src="Resources/ProjectStardust-K3sClusteroverview1.png" />]
+<img alt="alt_text"  src="Resources/ProjectStardust-K3sClusteroverview1.png" />
 
 
 
@@ -34,11 +34,13 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
 │   ├── inventory.json   # Local cluster nodes (gitignored)
 │   └── settings.cfg     # Local SSH settings (gitignored)
 ├── internal/
-│   ├── checker/         # SSH config and per-node health checks
+│   ├── checker/         # Per-node and concurrent health checks + unit tests
 │   ├── loader/          # Loaders for settings, inventory, and templates
 │   ├── logger/          # File + console logger
 │   ├── models/          # Shared Go structs
-│   ├── runner/          # Step-by-step template runner
+│   ├── pool/            # Generic bounded worker pool + unit tests (see README inside)
+│   ├── runner/          # Sequential & concurrent template runner + unit tests
+│   ├── sshclient/       # Centralized SSH connector behind interfaces (see README inside)
 │   └── web/             # Local HTTP server and embedded HTML UI
 ├── templates/           # JSON maintenance templates
 └── main.go              # CLI entrypoint
@@ -98,7 +100,7 @@ You will see an interactive menu:
 0. Afsluiten
 ```
 
-- **Option `1`:** Connects to every node in `inventory.json` and prints a status table in your terminal.
+- **Option `1`:** Connects concurrently (up to `checker.DefaultMaxParallel` = 10 at a time) to every node in `inventory.json` and prints a status table in node order.
 - **Options `2`–`4`:** Runs the matching template from `templates/` and writes output to both the terminal and `logs/<template>_YYYY-MM-DD_HH-MM-SS.log`.
 - **Option `5`:** Starts the local Web UI. Open `http://127.0.0.1:8080` in your browser to run health checks and templates. Press `Ctrl+C` in the terminal to stop the server.
 - **Option `0`:** Exit.
@@ -112,12 +114,23 @@ go build -o stardust .
 
 *(On Windows, use `-o stardust.exe` and run `.\stardust.exe`.)*
 
+## Running Tests
+
+Unit tests live next to the source files they test (`*_test.go`), which is the standard Go convention — `go build` ignores them automatically.
+
+```bash
+go test -v ./...
+go vet ./...
+```
+
+Tests for `checker` and `runner` use fake implementations of `sshclient.Connector` and `sshclient.Session`, so they run without real cluster nodes.
+
 ## Roadmap
 
-- [ ] Centralized, reusable `sshclient` (behind an interface for easy mocking)
-- [ ] Bounded concurrency for health checks and node operations
-- [ ] Unit tests (`go test ./...` and `go test -race ./...`)
-- [ ] *Later:* revisit templates (e.g., Go registry instead of JSON files) and align role sorting (`control-plane` / `agent`)
+- [x] Centralized, reusable `sshclient` (behind interfaces for easy mocking)
+- [x] Bounded concurrency worker pool (`internal/pool`) wired into health checks (`checker.CheckAllNodes`) and available in `runner.ExecuteTemplateConcurrent`
+- [x] Unit tests for `sshclient`, `pool`, `checker`, and `runner` (`go test ./...`)
+- [ ] *Later:* templates (e.g., Go registry instead of JSON files), aligning role sorting (`control-plane` / `agent`), and phased concurrent updates
 - [ ] *Later:* node selection checkboxes, quick/full health checks, background polling, and node detail page
 - [ ] *Later:* dedicated K8s/Trino console via `P01`
 
