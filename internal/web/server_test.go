@@ -301,3 +301,57 @@ func TestHandleStatusAndCacheUpdates(t *testing.T) {
 		t.Errorf("GET /api/status triggered SSH dial(s): got %d, want %d", len(conn.visited), dialsAfterCheck)
 	}
 }
+
+// TestHandleRunStreamEmitsLiveLogEvents verifies that POST /api/run/stream
+// validates allowlists before streaming, sets text/event-stream headers, emits
+// "log" events containing runner output, and terminates with a "done" event.
+// Uses t.Chdir(t.TempDir()) so runtime logs created by logger.Init stay isolated.
+func TestHandleRunStreamEmitsLiveLogEvents(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	settings := &models.Settings{}
+	settings.SSH.Port = 22
+	conn := &fakeConnector{}
+
+	srv := &Server{
+		Settings: settings,
+		Inventory: &models.Inventory{
+			Nodes: []models.Node{
+				{Name: "P01", Host: "192.168.1.10", Role: models.RoleControlPlane, Order: 1},
+				{Name: "P02", Host: "192.168.1.11", Role: models.RoleAgent, Order: 2},
+			},
+		},
+		SSH: conn,
+	}
+
+	// Reject unknown template ID with 400 before starting SSE stream.
+	badReq := httptest.NewRequest(http.MethodPost, "/api/run/stream", strings.NewReader(`{"id":"nope","nodes":["P02"]}`))
+	badRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Errorf("bad template status = %d, want 400", badRec.Code)
+	}
+
+	// Valid request streams log frames and finishes with event: done.
+	okReq := httptest.NewRequest(http.MethodPost, "/api/run/stream", strings.NewReader(`{"id":"`+templates.IDK3sUpdate+`","nodes":["P02"]}`))
+	okRec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(okRec, okReq)
+
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", okRec.Code, okRec.Body.String())
+	}
+	if ct := okRec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Errorf("Content-Type = %q, want text/event-stream", ct)
+	}
+
+	body := okRec.Body.String()
+	logIdx := strings.Index(body, "event: log\n")
+	nodeIdx := strings.Index(body, "P02")
+	doneIdx := strings.Index(body, "event: done\n")
+	if !(logIdx >= 0 && logIdx < nodeIdx && nodeIdx < doneIdx) {
+		t.Errorf("expected SSE order log < P02 < done, got:\n%s", body)
+	}
+	if len(conn.visited) != 1 || conn.visited[0] != "192.168.1.11:22" {
+		t.Errorf("visited = %v, want [192.168.1.11:22]", conn.visited)
+	}
+}

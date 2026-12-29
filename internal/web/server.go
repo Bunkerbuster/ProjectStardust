@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"ProjectStardust/internal/checker"
@@ -128,6 +129,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("/api/check/stream", s.handleCheckStream)
 	mux.HandleFunc("/api/templates", s.handleTemplates)
 	mux.HandleFunc("/api/run", s.handleRun)
+	mux.HandleFunc("/api/run/stream", s.handleRunStream)
 	return mux
 }
 
@@ -353,4 +355,85 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{
 		"output": buf.String(),
 	})
+}
+
+// sseLogWriter adapts an http.ResponseWriter + http.Flusher to io.Writer so
+// log.Logger output is pushed immediately to the browser as SSE "log" events.
+// A mutex serializes concurrent Write calls safely.
+type sseLogWriter struct {
+	mu      sync.Mutex
+	w       http.ResponseWriter
+	flusher http.Flusher
+}
+
+// Write forwards p as an SSE "log" event frame and flushes immediately.
+func (sw *sseLogWriter) Write(p []byte) (int, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	writeSSE(sw.w, sw.flusher, "log", map[string]string{"text": string(p)})
+	return len(p), nil
+}
+
+// handleRunStream accepts POST {"id":"<template-id>","nodes":["P04",...]},
+// validates both allowlists before starting the stream (returning HTTP 400 on
+// invalid input), and streams template log output live over SSE while also
+// writing to stdout and the timestamped log file in logs/.
+//
+// Events emitted:
+//   - "log":  {"text": "<log chunk>"}
+//   - "done": {"status": "completed"}
+func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Only POST is allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		ID    string   `json:"id"`
+		Nodes []string `json:"nodes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+
+	tpl, ok := templates.Get(req.ID)
+	if !ok {
+		http.Error(w, "Unknown template ID", http.StatusBadRequest)
+		return
+	}
+
+	nodes, err := selectNodes(s.Inventory.Nodes, req.Nodes)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "Streaming is not supported", http.StatusInternalServerError)
+		return
+	}
+
+	prefix := strings.ReplaceAll(strings.ToLower(tpl.Name), " ", "_")
+	_, logFile, err := logger.Init("logs", prefix)
+	if err != nil {
+		http.Error(w, "Failed to create log file: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer logFile.Close()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	sseWriter := &sseLogWriter{w: w, flusher: flusher}
+	multiWriter := io.MultiWriter(os.Stdout, logFile, sseWriter)
+	webLog := log.New(multiWriter, "", log.Ldate|log.Ltime)
+
+	runner.ExecuteTemplatePhased(r.Context(), &tpl, nodes, s.Settings.SSH.Port, s.SSH, webLog)
+
+	sseWriter.mu.Lock()
+	writeSSE(w, flusher, "done", map[string]string{"status": "completed"})
+	sseWriter.mu.Unlock()
 }
