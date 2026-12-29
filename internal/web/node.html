@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Node Details — Project Stardust</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      margin: 0;
+      padding: 24px;
+    }
+    a.back {
+      color: #60a5fa;
+      text-decoration: none;
+      font-size: 0.9rem;
+    }
+    a.back:hover { text-decoration: underline; }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin: 10px 0 20px;
+    }
+    h1 { margin: 0; font-size: 1.6rem; }
+    h2 { font-size: 1rem; margin: 0 0 10px; color: #94a3b8; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: #334155;
+      color: #e2e8f0;
+      margin-left: 8px;
+      vertical-align: middle;
+    }
+    .badge.ok { background: #14532d; color: #4ade80; }
+    .badge.err { background: #7f1d1d; color: #f87171; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 18px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .stat .label { color: #94a3b8; font-size: 0.78rem; margin-bottom: 4px; }
+    .stat .value { font-weight: 600; font-size: 0.95rem; word-break: break-word; }
+    button {
+      background: #3b82f6;
+      color: white;
+      border: none;
+      padding: 9px 15px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 500;
+    }
+    button:hover { background: #2563eb; }
+    button:disabled { background: #475569; cursor: wait; }
+    pre {
+      background: #020617;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 12px;
+      margin: 0;
+      overflow-x: auto;
+      max-height: 360px;
+      font-size: 0.82rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+    .meta { color: #94a3b8; font-size: 0.85rem; }
+    .warn-box {
+      background: #422006;
+      border: 1px solid #854d0e;
+      color: #fde68a;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.88rem;
+      margin-bottom: 12px;
+    }
+  </style>
+</head>
+<body>
+  <a class="back" href="/">&larr; Back to Cluster Overview</a>
+
+  <div class="header">
+    <div>
+      <h1>
+        <span id="nodeTitle">Node</span>
+        <span id="roleBadge" class="badge">-</span>
+        <span id="statusBadge" class="badge">Loading...</span>
+      </h1>
+      <div id="nodeMeta" class="meta">Gathering diagnostics...</div>
+    </div>
+    <div>
+      <button id="refreshBtn" onclick="loadDetails()">Refresh Details</button>
+    </div>
+  </div>
+
+  <div id="errorBox" class="warn-box" style="display:none;"></div>
+
+  <div class="card">
+    <h2>System Overview</h2>
+    <div class="grid">
+      <div class="stat"><div class="label">Host</div><div id="valHost" class="value">-</div></div>
+      <div class="stat"><div class="label">Hostname</div><div id="valHostname" class="value">-</div></div>
+      <div class="stat"><div class="label">Kernel</div><div id="valKernel" class="value">-</div></div>
+      <div class="stat"><div class="label">Architecture</div><div id="valArch" class="value">-</div></div>
+      <div class="stat"><div class="label">K3s Service</div><div id="valK3sService" class="value">-</div></div>
+      <div class="stat"><div class="label">Load / Uptime</div><div id="valLoad" class="value">-</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Memory Usage</h2>
+    <pre id="valMemory">Loading...</pre>
+  </div>
+
+  <div class="card">
+    <h2>Storage (Disks)</h2>
+    <pre id="valDisks">Loading...</pre>
+  </div>
+
+  <div class="card">
+    <h2>Pending OS Updates (Upgradable / Kept Back)</h2>
+    <pre id="valUpgradable">Loading...</pre>
+  </div>
+
+  <div class="card">
+    <h2>EEPROM / Bootloader Details</h2>
+    <pre id="valEEPROM">Loading...</pre>
+  </div>
+
+  <div class="card">
+    <h2>K3s Node Status &amp; Labels <span id="k3sSource" class="meta"></span></h2>
+    <div id="k3sErrorBox" class="warn-box" style="display:none;"></div>
+    <h2 style="margin-top:8px;">Node Info</h2>
+    <pre id="valK3sNode">Loading...</pre>
+    <h2 style="margin-top:14px;">Labels</h2>
+    <pre id="valK3sLabels">Loading...</pre>
+  </div>
+
+  <div class="card">
+    <h2>K3s Pods / Apps (All Namespaces on this Node)</h2>
+    <pre id="valK3sPods">Loading...</pre>
+  </div>
+
+  <div class="card">
+    <h2>Local Containers (crictl ps -a)</h2>
+    <pre id="valContainers">Loading...</pre>
+  </div>
+
+  <script>
+    const pathParts = window.location.pathname.split('/').filter(Boolean);
+    const nodeName = decodeURIComponent(pathParts[pathParts.length - 1] || '');
+    document.getElementById('nodeTitle').textContent = nodeName || 'Unknown';
+    document.title = `${nodeName} — Project Stardust`;
+
+    function setText(id, value) {
+      document.getElementById(id).textContent = value || '-';
+    }
+
+    function formatChecked(iso, durationMs) {
+      const timeTxt = iso ? new Date(iso).toLocaleTimeString('nl-NL') : '-';
+      const durTxt = typeof durationMs === 'number' ? `${(durationMs / 1000).toFixed(1)}s` : '-';
+      return `Last checked: ${timeTxt} (${durTxt})`;
+    }
+
+    async function loadDetails() {
+      const btn = document.getElementById('refreshBtn');
+      const errBox = document.getElementById('errorBox');
+      const k3sErrBox = document.getElementById('k3sErrorBox');
+      const statusBadge = document.getElementById('statusBadge');
+
+      btn.disabled = true;
+      errBox.style.display = 'none';
+      k3sErrBox.style.display = 'none';
+      statusBadge.className = 'badge';
+      statusBadge.textContent = 'Refreshing...';
+
+      try {
+        const res = await fetch(`/api/node/details?name=${encodeURIComponent(nodeName)}`);
+        if (!res.ok) {
+          throw new Error(await res.text());
+        }
+        const d = await res.json();
+
+        setText('roleBadge', d.role);
+        setText('valHost', d.host);
+        setText('nodeMeta', formatChecked(d.checked_at, d.duration_ms));
+
+        if (!d.online) {
+          statusBadge.className = 'badge err';
+          statusBadge.textContent = 'OFFLINE';
+          errBox.textContent = `Could not connect to ${d.name} (${d.host}): ${d.error_msg}`;
+          errBox.style.display = 'block';
+          return;
+        }
+
+        statusBadge.className = 'badge ok';
+        statusBadge.textContent = 'Online';
+
+        setText('valHostname', d.hostname);
+        setText('valKernel', d.kernel);
+        setText('valArch', d.arch);
+        setText('valK3sService', d.k3s_service);
+        setText('valLoad', d.load_avg);
+        setText('valMemory', d.memory_usage);
+        setText('valDisks', d.disks);
+        setText('valUpgradable', d.upgradable_list);
+        setText('valEEPROM', d.eeprom_details);
+        setText('valContainers', d.containers);
+
+        setText('k3sSource', d.k3s_source ? `(queried via ${d.k3s_source})` : '');
+        if (d.k3s_error) {
+          k3sErrBox.textContent = d.k3s_error;
+          k3sErrBox.style.display = 'block';
+        }
+        setText('valK3sNode', d.k3s_node_info || 'Unavailable');
+        setText('valK3sLabels', d.k3s_labels || 'Unavailable');
+        setText('valK3sPods', d.k3s_pods || 'Unavailable');
+      } catch (err) {
+        statusBadge.className = 'badge err';
+        statusBadge.textContent = 'Error';
+        errBox.textContent = `Failed to load details: ${err.message}`;
+        errBox.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    loadDetails();
+  </script>
+</body>
+</html>

@@ -298,3 +298,44 @@ func TestCheckAllNodesCanceledContext(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckAllNodesStreamReportsCompletionOrderAndDuration verifies that
+// DefaultMaxParallel is 5, onResult fires as soon as each node finishes (fast
+// node before slow node), and DurationMs records elapsed latency.
+// Input: P01 (40ms delay), P02 (0ms delay), maxParallel=5.
+// Expected: callback receives P02 before P01, final slice stays [P01, P02], and
+// P01 reports DurationMs >= 30.
+func TestCheckAllNodesStreamReportsCompletionOrderAndDuration(t *testing.T) {
+	if DefaultMaxParallel != 5 {
+		t.Errorf("DefaultMaxParallel = %d, want 5", DefaultMaxParallel)
+	}
+
+	conn := &perHostConnector{
+		delays: map[string]time.Duration{
+			"192.168.1.10:22": 40 * time.Millisecond,
+			"192.168.1.11:22": 0,
+		},
+	}
+	nodes := []models.Node{
+		{Name: "P01", Host: "192.168.1.10"},
+		{Name: "P02", Host: "192.168.1.11"},
+	}
+
+	var completed []string
+	got := CheckAllNodesStream(context.Background(), nodes, 22, conn, DefaultMaxParallel, func(_ int, st models.NodeStatus) {
+		completed = append(completed, st.Name)
+	})
+
+	if len(completed) != 2 || completed[0] != "P02" || completed[1] != "P01" {
+		t.Errorf("completion order = %v, want [P02 P01]", completed)
+	}
+	if got[0].Name != "P01" || got[1].Name != "P02" {
+		t.Errorf("returned order = [%s %s], want [P01 P02]", got[0].Name, got[1].Name)
+	}
+	if got[0].DurationMs < 30 {
+		t.Errorf("expected P01 DurationMs >= 30, got %d", got[0].DurationMs)
+	}
+	if got[0].CheckedAt.IsZero() || got[1].CheckedAt.IsZero() {
+		t.Errorf("expected non-zero CheckedAt timestamps, got P01=%v P02=%v", got[0].CheckedAt, got[1].CheckedAt)
+	}
+}

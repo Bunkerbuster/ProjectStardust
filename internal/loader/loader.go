@@ -79,15 +79,3 @@ func LoadInventory(path string) (*models.Inventory, error) {
 	}
 	return &inv, nil
 }
-
-func LoadTemplate(path string) (*models.Template, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var tpl models.Template
-	if err := json.Unmarshal(data, &tpl); err != nil {
-		return nil, err
-	}
-	return &tpl, nil
-}

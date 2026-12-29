@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="nl">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>Project Stardust - K3s Cluster</title>
@@ -35,6 +35,8 @@
     button:disabled { background: #475569; cursor: wait; }
     button.tpl { background: #0f766e; }
     button.tpl:hover { background: #0d9488; }
+    button.tpl.danger { background: #b91c1c; }
+    button.tpl.danger:hover { background: #991b1b; }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -62,15 +64,59 @@
       white-space: pre-wrap;
     }
     #statusMsg { color: #94a3b8; font-size: 0.9rem; margin-left: 8px; }
+    .node-select-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .node-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 0.85rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .node-chip input { cursor: pointer; margin: 0; }
+    .node-chip .role-tag { color: #94a3b8; font-size: 0.75rem; }
+    button.mini {
+      background: #334155;
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      font-weight: 500;
+    }
+    button.mini:hover { background: #475569; }
+    tr.refreshing { opacity: 0.65; }
+    .checked-time { color: #94a3b8; white-space: nowrap; }
+    a.node-link { color: #60a5fa; text-decoration: none; }
+    a.node-link:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
   <h1>Project Stardust — K3s Cluster Control</h1>
 
   <div class="card">
+    <h2 style="margin-top:0;">Node Selection</h2>
+    <div class="buttons" style="margin-bottom:10px;">
+      <button class="mini" onclick="selectNodesBy('all')">All</button>
+      <button class="mini" onclick="selectNodesBy('agent')">Agents only</button>
+      <button class="mini" onclick="selectNodesBy('control-plane')">Control-plane</button>
+      <button class="mini" onclick="selectNodesBy('none')">None</button>
+      <span id="selectionCount" style="color:#94a3b8; font-size:0.85rem;"></span>
+    </div>
+    <div id="nodeCheckboxes" class="node-select-bar">Loading...</div>
+  </div>
+
+  <div class="card">
     <div class="buttons">
-      <button id="checkBtn" onclick="runCheck()">Health Check uitvoeren</button>
-      <span id="statusMsg">Klaar</span>
+      <button id="checkBtn" onclick="runCheck()">Run Health Check</button>
+      <span id="statusMsg">Ready</span>
     </div>
 
     <table id="nodesTable" style="display:none;">
@@ -79,7 +125,7 @@
           <th>NODE</th>
           <th>HOST</th>
           <th>STATUS</th>
-          <th>OS VERSIE</th>
+          <th>OS VERSION</th>
           <th>UPDATES</th>
           <th>EEPROM</th>
           <th>K3S</th>
@@ -88,6 +134,8 @@
           <th>REBOOT</th>
           <th>TEMP</th>
           <th>UPTIME</th>
+          <th>DURATION</th>
+          <th>LAST CHECK</th>
         </tr>
       </thead>
       <tbody id="nodesBody"></tbody>
@@ -95,16 +143,80 @@
   </div>
 
   <div class="card">
-    <h2 style="margin-top:0;">Templates uitvoeren</h2>
-    <div id="tplButtons" class="buttons">Laden...</div>
+    <h2 style="margin-top:0;">Run Templates</h2>
+    <div id="tplButtons" class="buttons">Loading...</div>
   </div>
 
   <div class="card">
-    <h2 style="margin-top:0;">Uitvoer &amp; Log</h2>
-    <pre id="logOutput">Nog geen template uitgevoerd.</pre>
+    <h2 style="margin-top:0;">Output &amp; Log</h2>
+    <pre id="logOutput">No template has been executed yet.</pre>
   </div>
 
   <script>
+    let knownNodes = [];
+
+    async function loadNodes() {
+      const container = document.getElementById('nodeCheckboxes');
+      const res = await fetch('/api/nodes');
+      knownNodes = await res.json();
+      container.innerHTML = '';
+
+      if (!knownNodes || knownNodes.length === 0) {
+        container.textContent = 'No nodes found in inventory.json.';
+        updateSelectionCount();
+        return;
+      }
+
+      knownNodes.forEach(n => {
+        const label = document.createElement('label');
+        label.className = 'node-chip';
+        label.title = `${n.host} (${n.role})`;
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = n.name;
+        cb.dataset.role = n.role;
+        cb.checked = true;
+        cb.onchange = updateSelectionCount;
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = n.name;
+
+        label.appendChild(cb);
+        label.appendChild(nameSpan);
+
+        if (n.role === 'control-plane') {
+          const roleSpan = document.createElement('span');
+          roleSpan.className = 'role-tag';
+          roleSpan.textContent = 'cp';
+          label.appendChild(roleSpan);
+        }
+
+        container.appendChild(label);
+      });
+
+      updateSelectionCount();
+    }
+
+    function getSelectedNodes() {
+      return Array.from(document.querySelectorAll('#nodeCheckboxes input[type="checkbox"]:checked'))
+        .map(cb => cb.value);
+    }
+
+    function selectNodesBy(mode) {
+      document.querySelectorAll('#nodeCheckboxes input[type="checkbox"]').forEach(cb => {
+        if (mode === 'all') cb.checked = true;
+        else if (mode === 'none') cb.checked = false;
+        else cb.checked = (cb.dataset.role === mode);
+      });
+      updateSelectionCount();
+    }
+
+    function updateSelectionCount() {
+      const sel = getSelectedNodes().length;
+      document.getElementById('selectionCount').textContent = `${sel}/${knownNodes.length} selected`;
+    }
+
     async function loadTemplates() {
       const container = document.getElementById('tplButtons');
       const res = await fetch('/api/templates');
@@ -112,113 +224,268 @@
       container.innerHTML = '';
 
       if (!list || list.length === 0) {
-        container.textContent = 'Geen JSON templates gevonden in de map templates/.';
+        container.textContent = 'No templates available.';
         return;
       }
 
       list.forEach(tpl => {
         const btn = document.createElement('button');
-        btn.className = 'tpl';
+        btn.className = tpl.id === 'reboot' ? 'tpl danger' : 'tpl';
         btn.textContent = tpl.name;
         btn.title = tpl.description;
-        btn.onclick = () => runTemplate(tpl.file, tpl.name);
+        btn.onclick = () => runTemplate(tpl.id, tpl.name);
         container.appendChild(btn);
       });
     }
 
-    async function runCheck() {
-      const btn = document.getElementById('checkBtn');
+    const nodeRows = new Map();
+
+    function formatDuration(ms) {
+      return typeof ms === 'number' ? (ms / 1000).toFixed(1) + 's' : '-';
+    }
+
+    function formatCheckedAt(iso) {
+      if (!iso) return '-';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '-';
+      return d.toLocaleTimeString('nl-NL');
+    }
+
+    function renderNodeRow(tr, n) {
+      const dur = formatDuration(n.DurationMs);
+      const checked = formatCheckedAt(n.CheckedAt);
+      tr.classList.remove('refreshing');
+      tr.title = '';
+
+      const nameLink = `<a class="node-link" href="/node/${encodeURIComponent(n.Name)}" title="Open detail page for ${n.Name}">${n.Name}</a>`;
+      if (!n.Online) {
+        tr.innerHTML = `
+          <td><strong>${nameLink}</strong></td>
+          <td>${n.Host}</td>
+          <td class="err">OFFLINE</td>
+          <td colspan="9" class="err">${n.ErrorMsg}</td>
+          <td>${dur}</td>
+          <td class="checked-time">${checked}</td>
+        `;
+        return;
+      }
+
+      const updClass = n.OSUpdates.startsWith('0 ') ? 'ok' : 'warn';
+      const eepClass = n.EEPROMStatus === 'Up-to-date' ? 'ok' : 'warn';
+      const cgClass = n.CgroupOK ? 'ok' : 'err';
+      const rebClass = n.RebootPending ? 'warn' : 'ok';
+
+      const tempVal = parseFloat(n.Temp);
+      let tempClass = "grey";
+      if (!isNaN(tempVal)) {
+        if (tempVal < 45) { tempClass = 'ok'; }
+        else if (tempVal < 60) { tempClass = 'warn'; }
+        else { tempClass = 'err'; }
+      }
+
+      tr.innerHTML = `
+        <td><strong>${nameLink}</strong></td>
+        <td>${n.Host}</td>
+        <td class="ok">Online</td>
+        <td>${n.OSVersion}</td>
+        <td class="${updClass}">${n.OSUpdates}</td>
+        <td class="${eepClass}">${n.EEPROMStatus}</td>
+        <td>${n.K3sVersion}</td>
+        <td>${n.DiskUsage}</td>
+        <td class="${cgClass}">${n.CgroupOK ? 'OK' : 'MISSING!'}</td>
+        <td class="${rebClass}">${n.RebootPending ? 'YES!' : 'No'}</td>
+        <td class="${tempClass}">${n.Temp}</td>
+        <td>${n.Uptime}</td>
+        <td>${dur}</td>
+        <td class="checked-time">${checked}</td>
+      `;
+    }
+
+    function clearRefreshingState() {
+      nodeRows.forEach(tr => {
+        tr.classList.remove('refreshing');
+        tr.title = '';
+      });
+    }
+
+    async function loadCachedStatus() {
+      try {
+        const res = await fetch('/api/status');
+        if (!res.ok) return;
+        const snap = await res.json();
+        if (!snap.statuses || snap.statuses.length === 0) return;
+
+        const tbody = document.getElementById('nodesBody');
+        snap.statuses.forEach(st => {
+          let tr = nodeRows.get(st.Name);
+          if (!tr) {
+            tr = document.createElement('tr');
+            nodeRows.set(st.Name, tr);
+            tbody.appendChild(tr);
+          }
+          renderNodeRow(tr, st);
+        });
+
+        document.getElementById('nodesTable').style.display = 'table';
+        const status = document.getElementById('statusMsg');
+        if (snap.last_poll_at) {
+          status.textContent = `Cached snapshot (${snap.statuses.length} nodes, last poll: ${formatCheckedAt(snap.last_poll_at)})`;
+        } else {
+          status.textContent = `Cached snapshot (${snap.statuses.length} nodes)`;
+        }
+      } catch (_) {
+        // Ignore initial cache load errors; users can still run a manual check.
+      }
+    }
+
+    function runCheck() {
+      const selected = getSelectedNodes();
       const status = document.getElementById('statusMsg');
+      if (selected.length === 0) {
+        status.textContent = 'Select at least 1 node.';
+        return;
+      }
+
+      const btn = document.getElementById('checkBtn');
       const table = document.getElementById('nodesTable');
       const tbody = document.getElementById('nodesBody');
 
       btn.disabled = true;
-      status.textContent = 'Alle nodes controleren (even geduld)...';
+      status.textContent = 'Starting stream...';
 
-      try {
-        const res = await fetch('/api/check');
-        const nodes = await res.json();
-        tbody.innerHTML = '';
+      let total = 0;
+      let done = 0;
+      let maxParallel = 0;
 
-        nodes.forEach(n => {
-          const tr = document.createElement('tr');
-          if (!n.Online) {
-            tr.innerHTML = `
-              <td>${n.Name}</td>
-              <td>${n.Host}</td>
-              <td class="err">OFFLINE</td>
-              <td colspan="7" class="err">${n.ErrorMsg}</td>
-            `;
-          } else {
-            const updClass = n.OSUpdates.startsWith('0 ') ? 'ok' : 'warn';
-            const eepClass = n.EEPROMStatus === 'Up-to-date' ? 'ok' : 'warn';
-            const cgClass = n.CgroupOK ? 'ok' : 'err';
-            const rebClass = n.RebootPending ? 'warn' : 'ok';
+      const query = encodeURIComponent(selected.join(','));
+      const source = new EventSource(`/api/check/stream?nodes=${query}`);
 
-            const tempVal = parseFloat(n.Temp);
-            let tempClass = "grey";
+      source.addEventListener('start', (e) => {
+        const info = JSON.parse(e.data);
+        total = info.total;
+        maxParallel = info.max_parallel;
 
-            if (!isNaN(tempVal)) {
-              if (tempVal < 45) { tempClass = 'ok'; }
-              else if (tempVal < 60) { tempClass = 'warn'; }
-              else { tempClass = 'err'; }
-            }
-
-            tr.innerHTML = `
-              <td><strong>${n.Name}</strong></td>
-              <td>${n.Host}</td>
-              <td class="ok">Online</td>
-              <td>${n.OSVersion}</td>
-              <td class="${updClass}">${n.OSUpdates}</td>
-              <td class="${eepClass}">${n.EEPROMStatus}</td>
-              <td>${n.K3sVersion}</td>
-              <td>${n.DiskUsage}</td>
-              <td class="${cgClass}">${n.CgroupOK ? 'OK' : 'ONTBREEKT!'}</td>
-              <td class="${rebClass}">${n.RebootPending ? 'JA!' : 'Nee'}</td>
-              <td class="${tempClass}">${n.Temp}</td>
-              <td>${n.Uptime}</td>
-            `;
+        // Keep existing rows visible while refreshing; only add placeholders for nodes
+        // that have never been checked yet.
+        info.nodes.forEach((n) => {
+          const existing = nodeRows.get(n.name);
+          if (existing) {
+            existing.classList.add('refreshing');
+            existing.title = 'Refreshing...';
+            return;
           }
+
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td><strong>${n.name}</strong></td>
+            <td>${n.host}</td>
+            <td style="color:#94a3b8;">Checking...</td>
+            <td colspan="11" style="color:#64748b;">Waiting for result</td>
+          `;
+          nodeRows.set(n.name, tr);
           tbody.appendChild(tr);
         });
 
         table.style.display = 'table';
-        status.textContent = 'Laatst gecontroleerd: ' + new Date().toLocaleTimeString('nl-NL');
-      } catch (err) {
-        status.textContent = 'Fout bij ophalen status: ' + err;
-      } finally {
+        status.textContent = `Checking: 0/${total} done (max ${maxParallel} parallel)...`;
+      });
+
+      source.addEventListener('node', (e) => {
+        const payload = JSON.parse(e.data);
+        done++;
+        const tr = nodeRows.get(payload.status.Name);
+        if (tr) {
+          renderNodeRow(tr, payload.status);
+        }
+        status.textContent = `Checking: ${done}/${total} done (max ${maxParallel} parallel)...`;
+      });
+
+      source.addEventListener('done', (e) => {
+        const info = JSON.parse(e.data);
+        clearRefreshingState();
+        source.close();
         btn.disabled = false;
-      }
+        status.textContent = `Last checked: ${new Date().toLocaleTimeString('nl-NL')} (${done}/${total} in ${formatDuration(info.total_ms)})`;
+      });
+
+      source.onerror = () => {
+        clearRefreshingState();
+        source.close();
+        btn.disabled = false;
+        status.textContent = 'Error streaming status (connection interrupted).';
+      };
     }
 
-    async function runTemplate(file, name) {
-      if (!confirm(`Weet je zeker dat je "${name}" wilt uitvoeren op je cluster?`)) return;
+    async function runTemplate(id, name) {
+      const selected = getSelectedNodes();
+      const status = document.getElementById('statusMsg');
+      if (selected.length === 0) {
+        status.textContent = 'Select at least 1 node.';
+        return;
+      }
+
+      if (!confirm(`Are you sure you want to run "${name}" on ${selected.length} node(s): ${selected.join(', ')}?`)) return;
 
       const logEl = document.getElementById('logOutput');
-      const status = document.getElementById('statusMsg');
       document.querySelectorAll('button').forEach(b => b.disabled = true);
 
-      status.textContent = `Bezig met uitvoeren van "${name}"...`;
-      logEl.textContent = `Template "${name}" gestart. Even geduld terwijl alle nodes worden bijgewerkt...`;
+      status.textContent = `Running "${name}" (${selected.length} nodes)...`;
+      logEl.textContent = '';
 
       try {
-        const res = await fetch('/api/run', {
+        const res = await fetch('/api/run/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ file })
+          body: JSON.stringify({ id, nodes: selected })
         });
-        const data = await res.json();
-        logEl.textContent = data.output;
-        status.textContent = `"${name}" afgerond.`;
+        if (!res.ok) {
+          const msg = await res.text();
+          logEl.textContent = 'Error: ' + msg;
+          status.textContent = 'Error occurred.';
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() || '';
+
+          for (const frame of frames) {
+            let eventName = 'message';
+            let dataLine = '';
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event: ')) eventName = line.slice(7).trim();
+              else if (line.startsWith('data: ')) dataLine += line.slice(6);
+            }
+            if (!dataLine) continue;
+
+            const payload = JSON.parse(dataLine);
+            if (eventName === 'log' && payload.text) {
+              logEl.textContent += payload.text;
+              logEl.scrollTop = logEl.scrollHeight;
+            } else if (eventName === 'done') {
+              status.textContent = `"${name}" completed.`;
+            }
+          }
+        }
       } catch (err) {
-        logEl.textContent = 'Fout tijdens uitvoeren: ' + err;
-        status.textContent = 'Fout opgetreden.';
+        logEl.textContent += '\nError during execution: ' + err;
+        status.textContent = 'Error occurred.';
       } finally {
         document.querySelectorAll('button').forEach(b => b.disabled = false);
       }
     }
 
+    loadNodes();
     loadTemplates();
+    loadCachedStatus();
   </script>
 </body>
 </html>

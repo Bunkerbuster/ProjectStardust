@@ -22,8 +22,11 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
   4. Run K3s Update template
   5. Start the local Web UI on `http://127.0.0.1:8080`
 - **Web UI** (`internal/web/`):
-  - Overview table with health checks (including temperature and uptime)
-  - One-click template execution with live log output in the browser
+  - Loads the latest cached status snapshot immediately on open (`GET /api/status`), refreshed automatically in the background every 5 minutes (`internal/statuscache/`)
+  - Node selection checkboxes (all, agents only, control-plane only, or individual nodes) validated server-side against `inventory.json`
+  - Live-streaming health check table via SSE (`/api/check/stream`, including temperature, uptime, duration, and per-node last-checked timestamp; existing rows stay visible and update in place when refreshing)
+  - Clickable per-node detail pages (`/node/{name}`, backed by `GET /api/node/details`) showing kernel, arch, memory, load, disks, pending/kept-back OS updates, full EEPROM output, K3s service status, node info & labels, pods across all namespaces (queried via control-plane), and local containers (`crictl ps -a`)
+  - One-click phased template execution targeted at the selected nodes with live-streaming log output in the browser (`POST /api/run/stream`)
 - **Logging** (`internal/logger/`): writes template runs to both stdout and a timestamped log file in `logs/`
 
 ## Project Structure
@@ -35,14 +38,15 @@ A lightweight Go tool (CLI + local Web UI) for checking a K3s cluster on Raspber
 │   └── settings.cfg     # Local SSH settings (gitignored)
 ├── internal/
 │   ├── checker/         # Per-node and concurrent health checks + unit tests
-│   ├── loader/          # Loaders for settings, inventory, and templates
+│   ├── loader/          # Loaders for settings and inventory
 │   ├── logger/          # File + console logger
-│   ├── models/          # Shared Go structs
+│   ├── models/          # Shared Go structs and role/order constants
 │   ├── pool/            # Generic bounded worker pool + unit tests (see README inside)
-│   ├── runner/          # Sequential & concurrent template runner + unit tests
+│   ├── runner/          # Sequential, concurrent & phased template runner + unit tests
 │   ├── sshclient/       # Centralized SSH connector behind interfaces (see README inside)
-│   └── web/             # Local HTTP server and embedded HTML UI
-├── templates/           # JSON maintenance templates
+│   ├── statuscache/     # Thread-safe snapshot cache and background poller + unit tests (see README inside)
+│   ├── templates/       # Compiled-in Go template registry (allowlist) + unit tests (see README inside)
+│   └── web/             # Local HTTP server, SSE streaming endpoint, embedded HTML UI + tests
 └── main.go              # CLI entrypoint
 ```
 
@@ -100,9 +104,9 @@ You will see an interactive menu:
 0. Afsluiten
 ```
 
-- **Option `1`:** Connects concurrently (up to `checker.DefaultMaxParallel` = 10 at a time) to every node in `inventory.json` and prints a status table in node order.
-- **Options `2`–`4`:** Runs the matching template from `templates/` and writes output to both the terminal and `logs/<template>_YYYY-MM-DD_HH-MM-SS.log`.
-- **Option `5`:** Starts the local Web UI. Open `http://127.0.0.1:8080` in your browser to run health checks and templates. Press `Ctrl+C` in the terminal to stop the server.
+- **Option `1`:** Connects concurrently in batches of `checker.DefaultMaxParallel` (`5` at a time), prints each node live as soon as it finishes with its duration, and then displays the ordered status table with total elapsed time.
+- **Options `2`–`4`:** Runs the matching compiled-in template from `internal/templates/` in role-based phases (e.g., agents in batches of 3, control-plane nodes 1 at a time) and writes output to both the terminal and `logs/<template>_YYYY-MM-DD_HH-MM-SS.log`.
+- **Option `5`:** Starts the local Web UI. Open `http://127.0.0.1:8080` in your browser to run live-streaming health checks (via SSE `/api/check/stream`, showing per-node duration as each node finishes) and phased templates. Press `Ctrl+C` in the terminal to stop the server.
 - **Option `0`:** Exit.
 
 ### Optional: Build a binary
@@ -128,10 +132,15 @@ Tests for `checker` and `runner` use fake implementations of `sshclient.Connecto
 ## Roadmap
 
 - [x] Centralized, reusable `sshclient` (behind interfaces for easy mocking)
-- [x] Bounded concurrency worker pool (`internal/pool`) wired into health checks (`checker.CheckAllNodes`) and available in `runner.ExecuteTemplateConcurrent`
-- [x] Unit tests for `sshclient`, `pool`, `checker`, and `runner` (`go test ./...`)
-- [ ] *Later:* templates (e.g., Go registry instead of JSON files), aligning role sorting (`control-plane` / `agent`), and phased concurrent updates
-- [ ] *Later:* node selection checkboxes, quick/full health checks, background polling, and node detail page
+- [x] Bounded concurrency worker pool (`internal/pool`) wired into health checks (`checker.CheckAllNodes`) and phased template execution (`runner.ExecuteTemplatePhased`)
+- [x] Compiled-in Go template registry (`internal/templates`, allowlist pattern) and role sorting fix (`control-plane` / `agent`)
+- [x] Background health check polling and in-memory snapshot cache (`internal/statuscache`, `GET /api/status`)
+- [x] Unit tests for `sshclient`, `pool`, `templates`, `statuscache`, `checker`, `runner`, and `web` (`go test ./...`)
+- [x] Live streaming health check results (CLI progress + Web UI SSE `/api/check/stream`) with per-node duration (`DefaultMaxParallel = 5`)
+- [x] Node selection checkboxes in the Web UI (`GET /api/nodes` + server-side allowlist validation for checks and templates)
+- [x] Node detail page (`/node/{name}` + `GET /api/node/details`) with OS, storage, kept-back updates, EEPROM, K3s node/labels/pods, and container diagnostics
+- [ ] *Later:* translate remaining Dutch strings in `checker`, `runner`, `templates`, and `main` to English
+- [ ] *Later:* quick/full 2-stage health checks
 - [ ] *Later:* dedicated K8s/Trino console via `P01`
 
 ## License

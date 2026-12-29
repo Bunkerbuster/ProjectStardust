@@ -130,3 +130,43 @@ func TestMapRespectsContextCancellation(t *testing.T) {
 		}
 	}
 }
+
+// TestMapWithCallbackStreamsInCompletionOrder verifies that onResult fires as
+// each item finishes (fast items before slow items), while the returned slice
+// still matches input order.
+// Input: delays [40ms, 0ms, 20ms] across 3 concurrent workers.
+// Expected: callback receives indices in order [1, 2, 0]; returned slice is [0, 1, 2].
+func TestMapWithCallbackStreamsInCompletionOrder(t *testing.T) {
+	delays := []time.Duration{40 * time.Millisecond, 0, 20 * time.Millisecond}
+	var order []int
+
+	got := MapWithCallback(
+		context.Background(),
+		delays,
+		3,
+		func(_ context.Context, d time.Duration) time.Duration {
+			if d > 0 {
+				time.Sleep(d)
+			}
+			return d
+		},
+		func(idx int, _ time.Duration) {
+			order = append(order, idx)
+		},
+	)
+
+	wantOrder := []int{1, 2, 0}
+	if len(order) != len(wantOrder) {
+		t.Fatalf("got %d callbacks (%v), want %d", len(order), order, len(wantOrder))
+	}
+	for i, w := range wantOrder {
+		if order[i] != w {
+			t.Errorf("callback[%d] = %d, want %d (full order: %v)", i, order[i], w, order)
+		}
+	}
+	for i, d := range delays {
+		if got[i] != d {
+			t.Errorf("results[%d] = %v, want %v", i, got[i], d)
+		}
+	}
+}

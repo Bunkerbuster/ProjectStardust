@@ -240,3 +240,85 @@ func TestExecuteTemplateConcurrentBoundedAndOrdered(t *testing.T) {
 		t.Errorf("expected P01 block to finish before P02 starts, got:\n%s", logs)
 	}
 }
+
+// TestSortNodesRolesAndImmutability verifies that sortNodes honors the real
+// "agent" and "control-plane" roles without mutating the input slice.
+// Input: mixed control-plane/agent nodes out of role order.
+// Expected: agents_first puts agents before control-plane; control_plane_first
+// puts control-plane first; inventory_order sorts strictly by Order; original slice unchanged.
+func TestSortNodesRolesAndImmutability(t *testing.T) {
+	input := []models.Node{
+		{Name: "P01", Role: models.RoleControlPlane, Order: 1},
+		{Name: "P04", Role: models.RoleAgent, Order: 4},
+		{Name: "P02", Role: models.RoleControlPlane, Order: 2},
+		{Name: "P03", Role: models.RoleAgent, Order: 3},
+	}
+
+	gotAgents := sortNodes(input, models.OrderAgentsFirst)
+	wantAgents := []string{"P03", "P04", "P01", "P02"}
+	for i, w := range wantAgents {
+		if gotAgents[i].Name != w {
+			t.Errorf("agents_first[%d] = %s, want %s", i, gotAgents[i].Name, w)
+		}
+	}
+
+	gotCP := sortNodes(input, models.OrderControlPlaneFirst)
+	wantCP := []string{"P01", "P02", "P03", "P04"}
+	for i, w := range wantCP {
+		if gotCP[i].Name != w {
+			t.Errorf("control_plane_first[%d] = %s, want %s", i, gotCP[i].Name, w)
+		}
+	}
+
+	gotInv := sortNodes(input, models.OrderInventory)
+	wantInv := []string{"P01", "P02", "P03", "P04"}
+	for i, w := range wantInv {
+		if gotInv[i].Name != w {
+			t.Errorf("inventory_order[%d] = %s, want %s", i, gotInv[i].Name, w)
+		}
+	}
+
+	// Ensure original slice was not mutated.
+	if input[0].Name != "P01" || input[1].Name != "P04" {
+		t.Errorf("input slice was mutated: %+v", input)
+	}
+}
+
+// TestExecuteTemplatePhasedOrderAndUnknownRoles verifies that phased execution
+// completes the agent phase before starting control-plane nodes, and never drops
+// nodes with an unrecognized role.
+// Input: 1 control-plane node, 2 agent nodes, and 1 node with role "storage",
+// run with OrderAgentsFirst, AgentParallel=2, ControlPlaneParallel=1.
+// Expected: agent phase appears before control-plane phase, which appears before
+// the trailing "other" phase containing P99.
+func TestExecuteTemplatePhasedOrderAndUnknownRoles(t *testing.T) {
+	conn := &concurrentFakeConnector{delay: 10 * time.Millisecond}
+	tpl := &models.Template{
+		ID:                   "test_phased",
+		Name:                 "Phased",
+		OrderMode:            models.OrderAgentsFirst,
+		AgentParallel:        2,
+		ControlPlaneParallel: 1,
+		Steps:                []models.Step{{Name: "Check", Command: "echo ok"}},
+	}
+	nodes := []models.Node{
+		{Name: "P01", Host: "192.168.1.10", Role: models.RoleControlPlane, Order: 1},
+		{Name: "P04", Host: "192.168.1.13", Role: models.RoleAgent, Order: 4},
+		{Name: "P05", Host: "192.168.1.14", Role: models.RoleAgent, Order: 5},
+		{Name: "P99", Host: "192.168.1.99", Role: "storage", Order: 99},
+	}
+
+	var buf bytes.Buffer
+	ExecuteTemplatePhased(context.Background(), tpl, nodes, 22, conn, log.New(&buf, "", 0))
+
+	logs := buf.String()
+	agentIdx := strings.Index(logs, "=== Fase: agent (2 nodes, max 2 tegelijk) ===")
+	cpIdx := strings.Index(logs, "=== Fase: control-plane (1 nodes, max 1 tegelijk) ===")
+	otherIdx := strings.Index(logs, "=== Fase: other (1 nodes, max 1 tegelijk) ===")
+	if !(agentIdx >= 0 && agentIdx < cpIdx && cpIdx < otherIdx) {
+		t.Errorf("unexpected phase ordering in logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "P99") {
+		t.Errorf("expected unknown-role node P99 to be executed, got:\n%s", logs)
+	}
+}

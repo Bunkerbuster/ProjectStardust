@@ -16,6 +16,8 @@ import (
 	"ProjectStardust/internal/models"
 	"ProjectStardust/internal/runner"
 	"ProjectStardust/internal/sshclient"
+	"ProjectStardust/internal/statuscache"
+	"ProjectStardust/internal/templates"
 	"ProjectStardust/internal/web"
 )
 
@@ -58,16 +60,18 @@ func main() {
 	case "1":
 		runHealthCheck(inventory, settings, sshConn)
 	case "2":
-		runTemplate("templates/os_update.json", inventory, settings, sshConn)
+		runTemplate(templates.IDOSUpdate, inventory, settings, sshConn)
 	case "3":
-		runTemplate("templates/eeprom_update.json", inventory, settings, sshConn)
+		runTemplate(templates.IDEEPROMUpdate, inventory, settings, sshConn)
 	case "4":
-		runTemplate("templates/k3s_update.json", inventory, settings, sshConn)
+		runTemplate(templates.IDK3sUpdate, inventory, settings, sshConn)
 	case "5":
 		srv := &web.Server{
-			Settings:  settings,
-			Inventory: inventory,
-			SSH:       sshConn,
+			Settings:     settings,
+			Inventory:    inventory,
+			SSH:          sshConn,
+			Cache:        statuscache.New(),
+			PollInterval: statuscache.DefaultPollInterval,
 		}
 		log.Fatal(srv.Start("127.0.0.1:8080"))
 
@@ -78,19 +82,45 @@ func main() {
 	}
 }
 
-// runHealthCheck checks every node in inventory via sshConn and prints the
-// collected status rows as an aligned terminal table.
+// runHealthCheck checks every node in inventory concurrently via sshConn, prints
+// each node as soon as it finishes for live progress, and then prints the final
+// ordered status table with per-node and total durations.
 func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
-	fmt.Println("\nCluster controleren...")
+	total := len(inventory.Nodes)
+	fmt.Printf("\nCluster controleren (%d nodes, max %d tegelijk)...\n\n", total, checker.DefaultMaxParallel)
 
+	started := time.Now()
+	done := 0
+	statuses := checker.CheckAllNodesStream(
+		context.Background(),
+		inventory.Nodes,
+		settings.SSH.Port,
+		sshConn,
+		checker.DefaultMaxParallel,
+		func(_ int, st models.NodeStatus) {
+			done++
+			state := "ONLINE"
+			if !st.Online {
+				state = "OFFLINE (" + st.ErrorMsg + ")"
+			}
+			fmt.Printf("  [%d/%d] %s (%s) %s - %s\n",
+				done, total, st.Name, st.Host, state, formatDurationMs(st.DurationMs))
+		},
+	)
+
+	fmt.Printf("\nOverzicht (totaal: %s):\n", formatDurationMs(time.Since(started).Milliseconds()))
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT")
-	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------")
+	fmt.Fprintln(w, "NODE\tHOST\tSTATUS\tOS VERSIE\tUPDATES\tEEPROM\tK3S\tDISK\tCGROUP\tREBOOT\tDUUR\tLAATST")
+	fmt.Fprintln(w, "----\t----\t------\t---------\t-------\t------\t---\t----\t------\t------\t----\t------")
 
-	statuses := checker.CheckAllNodes(context.Background(), inventory.Nodes, settings.SSH.Port, sshConn, checker.DefaultMaxParallel)
 	for _, st := range statuses {
+		durTxt := formatDurationMs(st.DurationMs)
+		checkedTxt := "-"
+		if !st.CheckedAt.IsZero() {
+			checkedTxt = st.CheckedAt.Local().Format("15:04:05")
+		}
 		if !st.Online {
-			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\n", st.Name, st.Host, st.ErrorMsg)
+			fmt.Fprintf(w, "%s\t%s\tOFFLINE\t%s\t\t\t\t\t\t\t%s\t%s\n", st.Name, st.Host, st.ErrorMsg, durTxt, checkedTxt)
 			continue
 		}
 		rebootTxt := "Nee"
@@ -101,19 +131,24 @@ func runHealthCheck(inventory *models.Inventory, settings *models.Settings, sshC
 		if !st.CgroupOK {
 			cgroupTxt = "ONTBREEKT!"
 		}
-		fmt.Fprintf(w, "%s\t%s\tOnline\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			st.Name, st.Host, st.OSVersion, st.OSUpdates, st.EEPROMStatus, st.K3sVersion, st.DiskUsage, cgroupTxt, rebootTxt)
+		fmt.Fprintf(w, "%s\t%s\tOnline\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			st.Name, st.Host, st.OSVersion, st.OSUpdates, st.EEPROMStatus, st.K3sVersion, st.DiskUsage, cgroupTxt, rebootTxt, durTxt, checkedTxt)
 	}
 
 	w.Flush()
 }
 
-// runTemplate loads the JSON template at path, initializes a timestamped log
-// file in logs/, and executes the template across all nodes using sshConn.
-func runTemplate(path string, inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
-	tpl, err := loader.LoadTemplate(path)
-	if err != nil {
-		log.Fatalf("Fout bij laden template %s: %v", path, err)
+// formatDurationMs formats a duration in milliseconds as a concise seconds string (e.g. "1.2s").
+func formatDurationMs(ms int64) string {
+	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+}
+
+// runTemplate looks up the allowlisted template by id, initializes a timestamped
+// log file in logs/, and executes the template in role-based phases using sshConn.
+func runTemplate(id string, inventory *models.Inventory, settings *models.Settings, sshConn sshclient.Connector) {
+	tpl, ok := templates.Get(id)
+	if !ok {
+		log.Fatalf("Onbekend template ID: %s", id)
 	}
 
 	appLog, logFile, err := logger.Init("logs", strings.ReplaceAll(strings.ToLower(tpl.Name), " ", "_"))
@@ -122,5 +157,5 @@ func runTemplate(path string, inventory *models.Inventory, settings *models.Sett
 	}
 	defer logFile.Close()
 
-	runner.ExecuteTemplate(tpl, inventory.Nodes, settings.SSH.Port, sshConn, appLog)
+	runner.ExecuteTemplatePhased(context.Background(), &tpl, inventory.Nodes, settings.SSH.Port, sshConn, appLog)
 }
